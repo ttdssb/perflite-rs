@@ -1,0 +1,11 @@
+# Rust build artifacts
+/target/
+
+# Local runtime config & temporary files
+config.json
+*.log
+*.tmp
+
+# OS metadata
+.DS_Store
+Thumbs.db
