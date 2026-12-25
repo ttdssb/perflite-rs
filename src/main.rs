@@ -39,10 +39,11 @@ fn print_help() {
         "PerfLite-RS — Native Windows 11 Performance Monitor\n\
          \n\
          OPTIONS:\n\
-           --mode <MODE>            UI mode:\n\
-                                    Minimalist: ribbon (g/7), swiss (h/8), rings (i/9), pulse (j/0)\n\
-                                    Classic:    dock (a/1), orbital (b/2), drawer (c/3),\n\
-                                                gauges (d/4), hud (e/5), island (f/6)\n\
+           --mode <MODE>            UI mode (spec|ledger|rail|tty|ribbon|swiss|rings|pulse|dock|orbital|drawer|gauges|hud|island):\n\
+                                    Pro Minimal:   spec (k/f1), ledger (l/f2), rail (m/f3), tty (n/f4)\n\
+                                    Ultra-Minimal: ribbon (g/7), swiss (h/8), rings (i/9), pulse (j/0)\n\
+                                    Classic:       dock (a/1), orbital (b/2), drawer (c/3),\n\
+                                                   gauges (d/4), hud (e/5), island (f/6)\n\
            --theme <THEME>          Color theme:\n\
                                     macchiato, mocha, latte, tokyo, nord, gruvbox,\n\
                                     mono_dark (mono), paper_light (paper)\n\
@@ -173,6 +174,10 @@ fn initial_height_hint(
         UiMode::Swiss => 236.0,
         UiMode::Rings => 268.0,
         UiMode::Pulse => 208.0,
+        UiMode::Spec => 510.0,
+        UiMode::Ledger => 315.0,
+        UiMode::Rail => 430.0,
+        UiMode::Tty => 320.0,
     };
     (base + header_bonus).max(32.0)
 }
@@ -187,7 +192,7 @@ fn main() -> eframe::Result<()> {
     let cfg = AppConfig::load();
     let initial_mode = launch.mode.unwrap_or_else(|| {
         if launch.capture_demo.is_some() {
-            UiMode::Ribbon
+            UiMode::Spec
         } else {
             cfg.mode
         }

@@ -46,8 +46,16 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "mode.swiss" => ("H 瑞士排版", "H Swiss"),
         "mode.rings" => ("I 同心圆环", "I Rings"),
         "mode.pulse" => ("J 留白曲线", "J Pulse"),
+        "mode.spec" => ("K 规格表", "K Spec"),
+        "mode.ledger" => ("L 极简横台", "L Ledger"),
+        "mode.rail" => ("M 极简纵尺", "M Rail"),
+        "mode.tty" => ("N 极简终端", "N TTY"),
 
-        "mode.group.minimal" => ("极简风格 (7–0)", "Minimalist (7–0)"),
+        "mode.group.minimal" => ("轻极简 (7–0)", "Ultra-Minimal (7–0)"),
+        "mode.group.pro_minimal" => (
+            "专业极简 · 高密度 (F1–F4)",
+            "Pro Minimal · Dense (F1–F4)",
+        ),
         "mode.group.classic" => ("丰富仪表 (1–6)", "Full Dashboards (1–6)"),
 
         "mode.menu.dock" => (
@@ -89,6 +97,22 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "mode.menu.pulse" => (
             "J · 留白曲线 (可切焦点波形)",
             "J · Calm Pulse (Minimal Wave)",
+        ),
+        "mode.menu.spec" => (
+            "K · 极简规格表 (全量细线单列)",
+            "K · Spec Sheet (Full Flat Sheet)",
+        ),
+        "mode.menu.ledger" => (
+            "L · 极简横台 (宽屏曲线+进程)",
+            "L · Observability Ledger (Wide)",
+        ),
+        "mode.menu.rail" => (
+            "M · 极简纵尺 (280px 窄边全量)",
+            "M · Precision Rail (Slim 280px)",
+        ),
+        "mode.menu.tty" => (
+            "N · 极简终端表 (等宽对齐槽)",
+            "N · Clean TTY (Monospace Grid)",
         ),
 
         // Main titlebar & tooltips

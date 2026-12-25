@@ -3,11 +3,15 @@ pub mod drawer;
 pub mod gauges;
 pub mod hud;
 pub mod island;
+pub mod ledger;
 pub mod orbital;
 pub mod pulse;
+pub mod rail;
 pub mod ribbon;
 pub mod rings;
+pub mod spec;
 pub mod swiss;
+pub mod tty;
 
 use crate::widgets::SortBy;
 
@@ -35,10 +39,14 @@ pub enum UiMode {
     Swiss,
     Rings,
     Pulse,
+    Spec,
+    Ledger,
+    Rail,
+    Tty,
 }
 
 impl UiMode {
-    pub const ALL: [UiMode; 10] = [
+    pub const ALL: [UiMode; 14] = [
         UiMode::Dock,
         UiMode::Orbital,
         UiMode::Drawer,
@@ -49,6 +57,17 @@ impl UiMode {
         UiMode::Swiss,
         UiMode::Rings,
         UiMode::Pulse,
+        UiMode::Spec,
+        UiMode::Ledger,
+        UiMode::Rail,
+        UiMode::Tty,
+    ];
+
+    pub const PRO_MINIMAL: [UiMode; 4] = [
+        UiMode::Spec,
+        UiMode::Ledger,
+        UiMode::Rail,
+        UiMode::Tty,
     ];
 
     pub const CLASSIC: [UiMode; 6] = [
@@ -70,7 +89,14 @@ impl UiMode {
     pub fn is_minimal(self) -> bool {
         matches!(
             self,
-            UiMode::Ribbon | UiMode::Swiss | UiMode::Rings | UiMode::Pulse
+            UiMode::Ribbon
+                | UiMode::Swiss
+                | UiMode::Rings
+                | UiMode::Pulse
+                | UiMode::Spec
+                | UiMode::Ledger
+                | UiMode::Rail
+                | UiMode::Tty
         )
     }
 
@@ -86,6 +112,10 @@ impl UiMode {
             UiMode::Swiss => "swiss",
             UiMode::Rings => "rings",
             UiMode::Pulse => "pulse",
+            UiMode::Spec => "spec",
+            UiMode::Ledger => "ledger",
+            UiMode::Rail => "rail",
+            UiMode::Tty => "tty",
         }
     }
 
@@ -102,6 +132,10 @@ impl UiMode {
             "swiss" | "h" | "8" => UiMode::Swiss,
             "rings" | "i" | "9" => UiMode::Rings,
             "pulse" | "j" | "0" => UiMode::Pulse,
+            "spec" | "k" | "f1" => UiMode::Spec,
+            "ledger" | "l" | "f2" => UiMode::Ledger,
+            "rail" | "m" | "f3" => UiMode::Rail,
+            "tty" | "n" | "f4" => UiMode::Tty,
             _ => UiMode::Dock,
         }
     }
@@ -117,13 +151,17 @@ impl UiMode {
             UiMode::Ribbon => UiMode::Swiss,
             UiMode::Swiss => UiMode::Rings,
             UiMode::Rings => UiMode::Pulse,
-            UiMode::Pulse => UiMode::Dock,
+            UiMode::Pulse => UiMode::Spec,
+            UiMode::Spec => UiMode::Ledger,
+            UiMode::Ledger => UiMode::Rail,
+            UiMode::Rail => UiMode::Tty,
+            UiMode::Tty => UiMode::Dock,
         }
     }
 
     pub fn prev(self) -> Self {
         match self {
-            UiMode::Dock => UiMode::Pulse,
+            UiMode::Dock => UiMode::Tty,
             UiMode::Orbital => UiMode::Dock,
             UiMode::Drawer => UiMode::Orbital,
             UiMode::Gauges => UiMode::Drawer,
@@ -133,6 +171,10 @@ impl UiMode {
             UiMode::Swiss => UiMode::Ribbon,
             UiMode::Rings => UiMode::Swiss,
             UiMode::Pulse => UiMode::Rings,
+            UiMode::Spec => UiMode::Pulse,
+            UiMode::Ledger => UiMode::Spec,
+            UiMode::Rail => UiMode::Ledger,
+            UiMode::Tty => UiMode::Rail,
         }
     }
 
@@ -148,6 +190,10 @@ impl UiMode {
             UiMode::Swiss => "H",
             UiMode::Rings => "I",
             UiMode::Pulse => "J",
+            UiMode::Spec => "K",
+            UiMode::Ledger => "L",
+            UiMode::Rail => "M",
+            UiMode::Tty => "N",
         }
     }
 
@@ -163,6 +209,10 @@ impl UiMode {
             UiMode::Swiss => "mode.swiss",
             UiMode::Rings => "mode.rings",
             UiMode::Pulse => "mode.pulse",
+            UiMode::Spec => "mode.spec",
+            UiMode::Ledger => "mode.ledger",
+            UiMode::Rail => "mode.rail",
+            UiMode::Tty => "mode.tty",
         }
     }
 
@@ -178,6 +228,10 @@ impl UiMode {
             UiMode::Swiss => "mode.menu.swiss",
             UiMode::Rings => "mode.menu.rings",
             UiMode::Pulse => "mode.menu.pulse",
+            UiMode::Spec => "mode.menu.spec",
+            UiMode::Ledger => "mode.menu.ledger",
+            UiMode::Rail => "mode.menu.rail",
+            UiMode::Tty => "mode.menu.tty",
         }
     }
 }

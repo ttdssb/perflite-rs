@@ -1,5 +1,5 @@
 //! Main frameless Windows 11 desktop shell for PerfLite (eframe/egui).
-//! Handles font loading, native DWM framing, 10-mode adaptive shell (4 minimalist + 6 classic),
+//! Handles font loading, native DWM framing, 14-mode adaptive shell (4 pro minimalist + 4 ultra-minimal + 6 classic),
 //! hover-only zero-chrome micro-toolbar, right-click context menu, grouped mode picker,
 //! 2x4 theme grid settings popup, shortcuts, feedback toast, system tray, and persistence.
 
@@ -33,7 +33,7 @@ use crate::telemetry::{TelemetryEngine, TelemetrySnapshot};
 use crate::theme::{self as T, Palette, ThemeId};
 use crate::{LaunchArgs, CAT_ICON_PNG};
 
-/// Exact logical width per UI mode across all 10 modes.
+/// Exact logical width per UI mode across all 14 modes.
 pub fn target_width_for(mode: UiMode, hud_horizontal: bool, ribbon_compact: bool) -> f32 {
     match mode {
         UiMode::Dock => 486.0,
@@ -58,6 +58,10 @@ pub fn target_width_for(mode: UiMode, hud_horizontal: bool, ribbon_compact: bool
         UiMode::Swiss => 312.0,
         UiMode::Rings => 264.0,
         UiMode::Pulse => 336.0,
+        UiMode::Spec => 432.0,
+        UiMode::Ledger => 700.0,
+        UiMode::Rail => 280.0,
+        UiMode::Tty => 592.0,
     }
 }
 
@@ -114,8 +118,15 @@ impl TrayController {
         let _ = menu.append(&cycle_item);
         let _ = menu.append(&PredefinedMenuItem::separator());
 
-        // 4 Minimalist modes (G-J) followed by separator and 6 Classic modes (A-F)
+        // 4 Pro Minimalist modes (K-N), separator, 4 Ultra-Minimal modes (G-J), separator, 6 Classic modes (A-F)
         let mut mode_items = Vec::with_capacity(UiMode::ALL.len());
+        for m in UiMode::PRO_MINIMAL {
+            let id = MenuId::new(format!("mode:{}", m.as_str()));
+            let item = CheckMenuItem::with_id(id, I::tr(lang, m.menu_key()), true, m == mode, None);
+            let _ = menu.append(&item);
+            mode_items.push((m, item));
+        }
+        let _ = menu.append(&PredefinedMenuItem::separator());
         for m in UiMode::MINIMAL {
             let id = MenuId::new(format!("mode:{}", m.as_str()));
             let item = CheckMenuItem::with_id(id, I::tr(lang, m.menu_key()), true, m == mode, None);
@@ -434,52 +445,52 @@ impl CaptureDemoState {
         } else {
             vec![
                 CaptureShot {
-                    filename: "ribbon_mono_dark_zh.png".into(),
-                    mode: UiMode::Ribbon,
+                    filename: "spec_mono_dark_zh.png".into(),
+                    mode: UiMode::Spec,
                     theme: ThemeId::MonoDark,
                     lang: Lang::Zh,
                 },
                 CaptureShot {
-                    filename: "swiss_mono_dark_zh.png".into(),
-                    mode: UiMode::Swiss,
-                    theme: ThemeId::MonoDark,
-                    lang: Lang::Zh,
-                },
-                CaptureShot {
-                    filename: "swiss_paper_light_en.png".into(),
-                    mode: UiMode::Swiss,
+                    filename: "spec_paper_light_en.png".into(),
+                    mode: UiMode::Spec,
                     theme: ThemeId::PaperLight,
                     lang: Lang::En,
                 },
                 CaptureShot {
-                    filename: "rings_mono_dark_zh.png".into(),
-                    mode: UiMode::Rings,
+                    filename: "ledger_mono_dark_zh.png".into(),
+                    mode: UiMode::Ledger,
                     theme: ThemeId::MonoDark,
                     lang: Lang::Zh,
                 },
                 CaptureShot {
-                    filename: "rings_macchiato_zh.png".into(),
-                    mode: UiMode::Rings,
+                    filename: "ledger_macchiato_zh.png".into(),
+                    mode: UiMode::Ledger,
                     theme: ThemeId::Macchiato,
                     lang: Lang::Zh,
                 },
                 CaptureShot {
-                    filename: "pulse_paper_light_zh.png".into(),
-                    mode: UiMode::Pulse,
+                    filename: "rail_mono_dark_zh.png".into(),
+                    mode: UiMode::Rail,
+                    theme: ThemeId::MonoDark,
+                    lang: Lang::Zh,
+                },
+                CaptureShot {
+                    filename: "rail_paper_light_zh.png".into(),
+                    mode: UiMode::Rail,
                     theme: ThemeId::PaperLight,
                     lang: Lang::Zh,
                 },
                 CaptureShot {
-                    filename: "pulse_mono_dark_en.png".into(),
-                    mode: UiMode::Pulse,
+                    filename: "tty_mono_dark_zh.png".into(),
+                    mode: UiMode::Tty,
                     theme: ThemeId::MonoDark,
-                    lang: Lang::En,
+                    lang: Lang::Zh,
                 },
                 CaptureShot {
-                    filename: "dock_macchiato_zh.png".into(),
-                    mode: UiMode::Dock,
-                    theme: ThemeId::Macchiato,
-                    lang: Lang::Zh,
+                    filename: "tty_nord_en.png".into(),
+                    mode: UiMode::Tty,
+                    theme: ThemeId::Nord,
+                    lang: Lang::En,
                 },
             ]
         };
@@ -564,15 +575,17 @@ impl PerfLiteApp {
         T::apply_egui_visuals(&cc.egui_ctx, &palette);
         configure_compact_styles(&cc.egui_ctx);
 
-        let mut mode_state = ModeState::default();
-        mode_state.dock_mini = cfg.dock_mini;
-        mode_state.drawer_open = cfg.drawer_open;
-        mode_state.hud_horizontal = cfg.hud_horizontal;
-        mode_state.island_expanded = cfg.island_expanded;
-        mode_state.ribbon_compact = launch.ribbon_compact.unwrap_or(cfg.ribbon_compact);
-        mode_state.ribbon_detail = launch.ribbon_detail.unwrap_or(cfg.ribbon_detail);
-        mode_state.pulse_focus = cfg.pulse_focus.min(2);
-        mode_state.sort_by = cfg.sort_by;
+        let mode_state = ModeState {
+            dock_mini: cfg.dock_mini,
+            drawer_open: cfg.drawer_open,
+            hud_horizontal: cfg.hud_horizontal,
+            island_expanded: cfg.island_expanded,
+            ribbon_compact: launch.ribbon_compact.unwrap_or(cfg.ribbon_compact),
+            ribbon_detail: launch.ribbon_detail.unwrap_or(cfg.ribbon_detail),
+            pulse_focus: cfg.pulse_focus.min(2),
+            sort_by: cfg.sort_by,
+            ..Default::default()
+        };
 
         let hwnd = extract_hwnd(cc);
         let hwnd_shared = Arc::new(Mutex::new(hwnd));
@@ -1200,6 +1213,14 @@ impl PerfLiteApp {
                     digit_mode = Some(UiMode::Rings);
                 } else if i.key_pressed(Key::Num0) {
                     digit_mode = Some(UiMode::Pulse);
+                } else if i.key_pressed(Key::F1) {
+                    digit_mode = Some(UiMode::Spec);
+                } else if i.key_pressed(Key::F2) {
+                    digit_mode = Some(UiMode::Ledger);
+                } else if i.key_pressed(Key::F3) {
+                    digit_mode = Some(UiMode::Rail);
+                } else if i.key_pressed(Key::F4) {
+                    digit_mode = Some(UiMode::Tty);
                 } else if i.key_pressed(Key::K) {
                     theme_dir = if i.modifiers.shift { -1 } else { 1 };
                 } else if i.key_pressed(Key::H) {
@@ -1598,7 +1619,7 @@ impl PerfLiteApp {
         });
     }
 
-    /// Grouped 2-section Mode Picker popup (Minimalist 2x2 + Full Dashboards 2x3, <= 235px tall).
+    /// Grouped 3-section Mode Picker popup (Pro Minimal 2x2 + Ultra-Minimal 2x2 + Full Dashboards 2x3).
     fn render_mode_picker_popup(&mut self, ctx: &egui::Context) {
         if !self.mode_picker_open {
             return;
@@ -1607,13 +1628,13 @@ impl PerfLiteApp {
         let lang = self.lang;
         let screen = ctx.screen_rect();
         const FRAME_PAD: f32 = 16.0;
-        let popup_w = (screen.width() - FRAME_PAD - 8.0).clamp(198.0, 248.0);
+        let popup_w = (screen.width() - FRAME_PAD - 8.0).clamp(198.0, 252.0);
         let outer_w = popup_w + FRAME_PAD;
         let x = (self.mode_btn_rect.center().x - outer_w * 0.5)
             .min(screen.width() - outer_w - 4.0)
             .max(4.0);
         let y = (self.mode_btn_rect.bottom() + 4.0)
-            .clamp(26.0, (screen.height() - 220.0).max(26.0));
+            .clamp(26.0, (screen.height() - 292.0).max(26.0));
 
         let mut picked: Option<UiMode> = None;
 
@@ -1633,27 +1654,24 @@ impl PerfLiteApp {
                         let col_gap = 4.0;
                         let card_w = (popup_w - col_gap) * 0.5;
 
-                        // Section 1: Minimalist (7-0) — 2x2 grid
+                        // Section 1: Pro Minimal · Dense (F1-F4) — 2x2 grid
                         ui.label(
-                            RichText::new(I::tr(lang, "mode.group.minimal"))
+                            RichText::new(I::tr(lang, "mode.group.pro_minimal"))
                                 .color(p.subtext0)
                                 .size(10.0),
                         );
-                        let min_modes = [
-                            (UiMode::Ribbon, "7"),
-                            (UiMode::Swiss, "8"),
-                            (UiMode::Rings, "9"),
-                            (UiMode::Pulse, "0"),
-                        ];
-                        for row in min_modes.chunks(2) {
+                        let pro_hints = ["F1", "F2", "F3", "F4"];
+                        for row_idx in 0..2 {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = col_gap;
-                                for &(m, key_hint) in row {
+                                for col_idx in 0..2 {
+                                    let idx = row_idx * 2 + col_idx;
+                                    let m = UiMode::PRO_MINIMAL[idx];
                                     if mode_grid_card(
                                         ui,
-                                        Vec2::new(card_w, 27.0),
+                                        Vec2::new(card_w, 25.0),
                                         I::tr(lang, m.label_key()),
-                                        key_hint,
+                                        pro_hints[idx],
                                         m == self.mode,
                                         &p,
                                     )
@@ -1667,41 +1685,75 @@ impl PerfLiteApp {
                         }
 
                         // Subtle divider
-                        let (div_r, _) = ui.allocate_exact_size(
-                            Vec2::new(popup_w, 5.0),
-                            Sense::hover(),
-                        );
+                        let (div1_r, _) =
+                            ui.allocate_exact_size(Vec2::new(popup_w, 5.0), Sense::hover());
                         ui.painter().line_segment(
                             [
-                                Pos2::new(div_r.left(), div_r.center().y),
-                                Pos2::new(div_r.right(), div_r.center().y),
+                                Pos2::new(div1_r.left(), div1_r.center().y),
+                                Pos2::new(div1_r.right(), div1_r.center().y),
                             ],
                             Stroke::new(1.0_f32, T::with_alpha(p.surface1, 180)),
                         );
 
-                        // Section 2: Full Dashboards (1-6) — 2x3 grid
+                        // Section 2: Ultra-Minimal (7-0) — 2x2 grid
+                        ui.label(
+                            RichText::new(I::tr(lang, "mode.group.minimal"))
+                                .color(p.subtext0)
+                                .size(10.0),
+                        );
+                        let min_hints = ["7", "8", "9", "0"];
+                        for row_idx in 0..2 {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = col_gap;
+                                for col_idx in 0..2 {
+                                    let idx = row_idx * 2 + col_idx;
+                                    let m = UiMode::MINIMAL[idx];
+                                    if mode_grid_card(
+                                        ui,
+                                        Vec2::new(card_w, 25.0),
+                                        I::tr(lang, m.label_key()),
+                                        min_hints[idx],
+                                        m == self.mode,
+                                        &p,
+                                    )
+                                    .on_hover_text(I::tr(lang, m.menu_key()))
+                                    .clicked()
+                                    {
+                                        picked = Some(m);
+                                    }
+                                }
+                            });
+                        }
+
+                        // Subtle divider
+                        let (div2_r, _) =
+                            ui.allocate_exact_size(Vec2::new(popup_w, 5.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(div2_r.left(), div2_r.center().y),
+                                Pos2::new(div2_r.right(), div2_r.center().y),
+                            ],
+                            Stroke::new(1.0_f32, T::with_alpha(p.surface1, 180)),
+                        );
+
+                        // Section 3: Full Dashboards (1-6) — 2x3 grid
                         ui.label(
                             RichText::new(I::tr(lang, "mode.group.classic"))
                                 .color(p.subtext0)
                                 .size(10.0),
                         );
-                        let cls_modes = [
-                            (UiMode::Dock, "1"),
-                            (UiMode::Orbital, "2"),
-                            (UiMode::Drawer, "3"),
-                            (UiMode::Gauges, "4"),
-                            (UiMode::Hud, "5"),
-                            (UiMode::Island, "6"),
-                        ];
-                        for row in cls_modes.chunks(2) {
+                        let cls_hints = ["1", "2", "3", "4", "5", "6"];
+                        for row_idx in 0..3 {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = col_gap;
-                                for &(m, key_hint) in row {
+                                for col_idx in 0..2 {
+                                    let idx = row_idx * 2 + col_idx;
+                                    let m = UiMode::CLASSIC[idx];
                                     if mode_grid_card(
                                         ui,
-                                        Vec2::new(card_w, 25.0),
+                                        Vec2::new(card_w, 24.0),
                                         I::tr(lang, m.label_key()),
-                                        key_hint,
+                                        cls_hints[idx],
                                         m == self.mode,
                                         &p,
                                     )
@@ -1973,9 +2025,9 @@ impl PerfLiteApp {
         let lang = self.lang;
         let screen = ctx.screen_rect();
         const FRAME_PAD: f32 = 16.0;
-        let menu_w = (screen.width() - FRAME_PAD - 8.0).clamp(198.0, 240.0);
+        let menu_w = (screen.width() - FRAME_PAD - 8.0).clamp(198.0, 248.0);
         let outer_w = menu_w + FRAME_PAD;
-        let est_h = 342.0;
+        let est_h = 376.0;
         let x = anchor
             .x
             .clamp(4.0, (screen.width() - outer_w - 4.0).max(4.0));
@@ -1998,72 +2050,66 @@ impl PerfLiteApp {
                         ui.set_width(menu_w);
                         ui.spacing_mut().item_spacing.y = 4.0;
 
-                        // Row 1: 4 Minimalist Mode Chips (G / H / I / J)
+                        // Row 1: 4 Pro Minimalist Mode Chips (K / L / M / N)
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
                             let chip_w = (menu_w - 9.0) * 0.25;
-                            for m in UiMode::MINIMAL {
-                                let active = m == self.mode;
-                                let (fill, fg, stroke) = if active {
-                                    (T::with_alpha(p.pink, 46), p.pink, p.pink)
-                                } else {
-                                    (
-                                        T::with_alpha(p.surface0, 155),
-                                        p.text,
-                                        T::with_alpha(p.surface2, 115),
-                                    )
-                                };
-                                let btn = ui
-                                    .add_sized(
-                                        Vec2::new(chip_w, 22.0),
-                                        egui::Button::new(
-                                            RichText::new(m.short_label())
-                                                .color(fg)
-                                                .strong()
-                                                .size(10.5),
-                                        )
-                                        .fill(fill)
-                                        .stroke(Stroke::new(1.0_f32, stroke))
-                                        .corner_radius(CornerRadius::same(5)),
-                                    )
-                                    .on_hover_text(I::tr(lang, m.menu_key()));
-                                if btn.clicked() {
+                            for m in UiMode::PRO_MINIMAL {
+                                if context_mode_chip(
+                                    ui,
+                                    Vec2::new(chip_w, 22.0),
+                                    context_chip_label(m, lang),
+                                    m == self.mode,
+                                    true,
+                                    &p,
+                                )
+                                .on_hover_text(I::tr(lang, m.menu_key()))
+                                .clicked()
+                                {
                                     self.set_mode(ctx, m);
                                     close_menu = true;
                                 }
                             }
                         });
 
-                        // Row 2: 6 Classic Mode Chips (A - F)
+                        // Row 2: 4 Ultra-Minimal Mode Chips (G / H / I / J)
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            let chip_w = (menu_w - 9.0) * 0.25;
+                            for m in UiMode::MINIMAL {
+                                if context_mode_chip(
+                                    ui,
+                                    Vec2::new(chip_w, 21.0),
+                                    context_chip_label(m, lang),
+                                    m == self.mode,
+                                    true,
+                                    &p,
+                                )
+                                .on_hover_text(I::tr(lang, m.menu_key()))
+                                .clicked()
+                                {
+                                    self.set_mode(ctx, m);
+                                    close_menu = true;
+                                }
+                            }
+                        });
+
+                        // Row 3: 6 Classic Mode Chips (A - F)
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
                             let chip_w = (menu_w - 15.0) / 6.0;
                             for m in UiMode::CLASSIC {
-                                let active = m == self.mode;
-                                let (fill, fg, stroke) = if active {
-                                    (T::with_alpha(p.pink, 46), p.pink, p.pink)
-                                } else {
-                                    (
-                                        T::with_alpha(p.surface0, 120),
-                                        p.subtext1,
-                                        T::with_alpha(p.surface2, 95),
-                                    )
-                                };
-                                let btn = ui
-                                    .add_sized(
-                                        Vec2::new(chip_w, 21.0),
-                                        egui::Button::new(
-                                            RichText::new(m.short_label())
-                                                .color(fg)
-                                                .strong()
-                                                .size(10.0),
-                                        )
-                                        .fill(fill)
-                                        .stroke(Stroke::new(1.0_f32, stroke))
-                                        .corner_radius(CornerRadius::same(4)),
-                                    )
-                                    .on_hover_text(I::tr(lang, m.menu_key()));
-                                if btn.clicked() {
+                                if context_mode_chip(
+                                    ui,
+                                    Vec2::new(chip_w, 21.0),
+                                    m.short_label(),
+                                    m == self.mode,
+                                    false,
+                                    &p,
+                                )
+                                .on_hover_text(I::tr(lang, m.menu_key()))
+                                .clicked()
+                                {
                                     self.set_mode(ctx, m);
                                     close_menu = true;
                                 }
@@ -2407,7 +2453,7 @@ impl eframe::App for PerfLiteApp {
             }
         }
 
-        // Only animate at 260ms cadence in Mode F (Island); all other 9 modes sleep between ticks!
+        // Only animate at 260ms cadence in Mode F (Island); all other 13 modes sleep between ticks!
         if self.mode == UiMode::Island {
             let now = Instant::now();
             if now.duration_since(self.last_anim_tick) >= Duration::from_millis(250) {
@@ -2463,7 +2509,7 @@ impl eframe::App for PerfLiteApp {
                     ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                 }
 
-                // Surface accent trim: ZERO neon top stripe on Minimalist modes G/H/I/J!
+                // Surface accent trim: ZERO neon top stripe on Minimalist modes (G-J, K-N)!
                 if !self.mode.is_minimal() {
                     let painter = ui.painter();
                     match self.mode {
@@ -2545,6 +2591,18 @@ impl eframe::App for PerfLiteApp {
                         UiMode::Pulse => {
                             modes::pulse::render(ui, &snap, &mut self.mode_state, &p, self.lang)
                         }
+                        UiMode::Spec => {
+                            modes::spec::render(ui, &snap, &mut self.mode_state, &p, self.lang)
+                        }
+                        UiMode::Ledger => {
+                            modes::ledger::render(ui, &snap, &mut self.mode_state, &p, self.lang)
+                        }
+                        UiMode::Rail => {
+                            modes::rail::render(ui, &snap, &mut self.mode_state, &p, self.lang)
+                        }
+                        UiMode::Tty => {
+                            modes::tty::render(ui, &snap, &mut self.mode_state, &p, self.lang)
+                        }
                     };
                     if changed {
                         layout_changed = true;
@@ -2594,19 +2652,19 @@ impl eframe::App for PerfLiteApp {
             .work_area_logical(ctx)
             .map(|wa| (wa.height() - 24.0).max(200.0))
             .unwrap_or(1000.0);
-        let popup_min_w: f32 = if self.settings_open || self.mode_picker_open {
+        let popup_min_w: f32 = if self.mode_picker_open {
+            276.0
+        } else if self.settings_open || self.context_menu_pos.is_some() {
             272.0
-        } else if self.context_menu_pos.is_some() {
-            264.0
         } else {
             0.0
         };
         let popup_min_h: f32 = if self.settings_open {
             436.0
         } else if self.mode_picker_open {
-            258.0
+            324.0
         } else if self.context_menu_pos.is_some() {
-            356.0
+            392.0
         } else {
             0.0
         };
@@ -2767,6 +2825,77 @@ fn mode_grid_card(
         key_hint,
         FontId::monospace(9.5),
         if active { p.pink } else { p.overlay0 },
+    );
+    resp
+}
+
+fn context_chip_label(mode: UiMode, lang: Lang) -> &'static str {
+    match (mode, lang) {
+        (UiMode::Spec, Lang::Zh) => "K 规格",
+        (UiMode::Spec, Lang::En) => "K Spec",
+        (UiMode::Ledger, Lang::Zh) => "L 横台",
+        (UiMode::Ledger, Lang::En) => "L Ledger",
+        (UiMode::Rail, Lang::Zh) => "M 纵尺",
+        (UiMode::Rail, Lang::En) => "M Rail",
+        (UiMode::Tty, Lang::Zh) => "N 终端",
+        (UiMode::Tty, Lang::En) => "N TTY",
+        (UiMode::Ribbon, Lang::Zh) => "G 微条",
+        (UiMode::Ribbon, Lang::En) => "G Ribbon",
+        (UiMode::Swiss, Lang::Zh) => "H 瑞士",
+        (UiMode::Swiss, Lang::En) => "H Swiss",
+        (UiMode::Rings, Lang::Zh) => "I 圆环",
+        (UiMode::Rings, Lang::En) => "I Rings",
+        (UiMode::Pulse, Lang::Zh) => "J 曲线",
+        (UiMode::Pulse, Lang::En) => "J Pulse",
+        _ => mode.short_label(),
+    }
+}
+
+fn context_mode_chip(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    label: &str,
+    active: bool,
+    primary_row: bool,
+    p: &Palette,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let (fill, fg, border_col) = if active {
+        (T::with_alpha(p.pink, 46), p.pink, p.pink)
+    } else if resp.hovered() {
+        (
+            T::with_alpha(p.surface0, 210),
+            p.text,
+            T::with_alpha(p.surface2, 175),
+        )
+    } else if primary_row {
+        (
+            T::with_alpha(p.surface0, 155),
+            p.text,
+            T::with_alpha(p.surface2, 115),
+        )
+    } else {
+        (
+            T::with_alpha(p.surface0, 120),
+            p.subtext1,
+            T::with_alpha(p.surface2, 95),
+        )
+    };
+    let radius = if primary_row { 5 } else { 4 };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(radius), fill);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(radius),
+        Stroke::new(1.0_f32, border_col),
+        StrokeKind::Inside,
+    );
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(if primary_row { 9.5 } else { 10.0 }),
+        fg,
     );
     resp
 }

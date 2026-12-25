@@ -6,7 +6,7 @@
 
 <p align="center">
   Native Windows 11 single-executable performance monitor built with Rust &amp; <code>eframe::egui</code>.<br/>
-  10 Switchable UI Modes (4 Minimalist + 6 Full Dashboards) · 8 Curated Themes · Live Bilingual (中文 / English) · Zero Console Window
+  14 Switchable UI Modes (4 Pro Minimal Dense + 4 Ultra-Minimal + 6 Classic Dashboards) · 8 Curated Themes · Live Bilingual (中文 / English) · Zero Console Window
 </p>
 
 ---
@@ -15,17 +15,21 @@
 
 - **Single Portable `.exe` & Low Footprint / 单文件极简占用**：Written in pure Rust with OpenGL (`glow`) + on-demand repainting, zero Python runtime overhead, and no console window in release builds.
 - **Zero-Chrome Minimalist UX / 极简零干扰交互**：
-  - Minimalist modes (G–J) auto-hide the titlebar by default for clean edge-to-edge telemetry; hovering reveals a sleek 22px floating micro-toolbar (`[‹] [Mode ▾] [›] [⚙] [—] [×]`).
+  - Minimalist modes (G–N) auto-hide the titlebar by default for clean edge-to-edge telemetry; hovering reveals a sleek 22px floating micro-toolbar (`[‹] [Mode ▾] [›] [⚙] [—] [×]`).
   - **Right-click anywhere** inside the window to open a fast context menu with 1-click mode chips, favorite theme swatches, and instant toggles.
-  - Scroll the mouse wheel over the Mode pill to glide smoothly across all 10 modes, with smart left / top-center / right screen anchoring and non-intrusive shortcut toasts.
-- **10 Distinct UI Modes / 十套差异化 UI 一键切换**：
+  - Scroll the mouse wheel over the Mode pill to glide smoothly across all 14 modes, with smart left / top-center / right screen anchoring and non-intrusive shortcut toasts.
+- **14 Switchable UI Modes / 十四套差异化 UI 一键切换**：
 
 | Key | Code | Mode | Style | Summary |
 | :-: | :-: | :--- | :--- | :--- |
-| `7` | **G** | **Zen Ribbon (`ribbon`)** | Minimalist | Ultra-slim single-line bar with micro-bars, expandable 1-line detail strip, and Nano Badge (`M`). |
-| `8` | **H** | **Swiss Grid (`swiss`)** | Minimalist | Editorial 2×2 hairline grid inspired by Braun / Swiss typography with crisp tabular figures. |
-| `9` | **I** | **Zen Rings (`rings`)** | Minimalist | Pure geometric 3-ring concentric AA arc canvas (CPU / GPU / RAM) with thermal status center. |
-| `0` | **J** | **Calm Pulse (`pulse`)** | Minimalist | Airy focusable sparkline card — click CPU / GPU / RAM tabs to spotlight primary + ghost curves. |
+| `F1` | **K** | **Spec Sheet (`spec`)** | Pro Minimal Dense | Architectural single-column spec sheet with 1px hairlines, 32-thread bar strip, dual GPU, 3-segment RAM, Disk/Net split, and sortable Top-5 processes. |
+| `F2` | **L** | **Observability Ledger (`ledger`)** | Pro Minimal Dense | Low-profile wide console (700px) with 4-cell KPI ledger, synced 3-series trend curve, 32-thread strip, and sortable Top-6 process list. |
+| `F3` | **M** | **Precision Rail (`rail`)** | Pro Minimal Dense | Slim 280px vertical edge rail packing CPU, GPU, RAM, NVMe, Net, and sortable Top-4 processes into 6 crisp hairline bands. |
+| `F4` | **N** | **Clean TTY (`tty`)** | Pro Minimal Dense | Modern monospace grid with pixel-aligned horizontal meter columns and sortable 5-row PID process table — zero CRT clutter. |
+| `7` | **G** | **Zen Ribbon (`ribbon`)** | Ultra-Minimal | Ultra-slim single-line bar with micro-bars, expandable 1-line detail strip, and Nano Badge (`M`). |
+| `8` | **H** | **Swiss Grid (`swiss`)** | Ultra-Minimal | Editorial 2×2 hairline grid inspired by Braun / Swiss typography with crisp tabular figures. |
+| `9` | **I** | **Zen Rings (`rings`)** | Ultra-Minimal | Pure geometric 3-ring concentric AA arc canvas (CPU / GPU / RAM) with thermal status center. |
+| `0` | **J** | **Calm Pulse (`pulse`)** | Ultra-Minimal | Airy focusable sparkline card — click CPU / GPU / RAM tabs to spotlight primary + ghost curves. |
 | `1` | **A** | **Side Dock (`dock`)** | Classic | Full-featured sidebar with P/E hybrid thread heatmap / wave, dual GPU, 3-segment RAM, NVMe, top processes, and Mini mode. |
 | `2` | **B** | **Orbital Pixel-CRT (`orbital`)** | Classic | Retro terminal cockpit with reactive ASCII cat, toggleable CRT scanlines, block histograms, and PID table. |
 | `3` | **C** | **StatusBar + Drawer (`drawer`)** | Classic | Compact status strip with expandable 4-tab deep panel (Overview / CPU Threads / GPU & Thermal / Procs & I/O). |
@@ -59,7 +63,13 @@ cargo build --release
 ### CLI Options / 启动参数
 
 ```powershell
-# Minimalist modes (zero-chrome hover header by default)
+# Pro Minimal Dense modes (zero-chrome hover header by default, full hardware telemetry)
+perflite-rs.exe --mode spec      # K: Spec Sheet
+perflite-rs.exe --mode ledger    # L: Observability Ledger
+perflite-rs.exe --mode rail      # M: Precision Rail
+perflite-rs.exe --mode tty       # N: Clean TTY
+
+# Ultra-Minimal modes (zero-chrome hover header by default)
 perflite-rs.exe --mode ribbon    # G: Zen Ribbon (add --ribbon-compact or --ribbon-detail)
 perflite-rs.exe --mode swiss     # H: Swiss Grid
 perflite-rs.exe --mode rings     # I: Zen Rings
@@ -75,8 +85,10 @@ perflite-rs.exe --mode island    # F: Kitty Dynamic Island
 
 # Combine mode, language (zh|en), and theme
 # Themes: macchiato|mocha|latte|tokyo|nord|gruvbox|mono_dark|paper_light
-perflite-rs.exe --mode swiss --theme mono_dark --lang zh
-perflite-rs.exe --mode pulse --theme paper_light --lang en
+perflite-rs.exe --mode spec --theme mono_dark --lang zh
+perflite-rs.exe --mode ledger --theme macchiato --lang zh
+perflite-rs.exe --mode tty --theme nord --lang en
+perflite-rs.exe --mode swiss --theme paper_light --lang en
 ```
 
 ---
@@ -87,7 +99,8 @@ perflite-rs.exe --mode pulse --theme paper_light --lang en
 | :--- | :--- |
 | `Tab` / `]` | Next UI mode / 下一个 UI 模式 |
 | `Shift+Tab` / `[` | Previous UI mode / 上一个 UI 模式 |
-| `7` – `0` | Jump directly to Minimalist Modes G–J (`7` Ribbon, `8` Swiss, `9` Rings, `0` Pulse) |
+| `F1` – `F4` | Jump directly to Pro Minimal Dense Modes K–N (`F1` Spec, `F2` Ledger, `F3` Rail, `F4` TTY) |
+| `7` – `0` | Jump directly to Ultra-Minimal Modes G–J (`7` Ribbon, `8` Swiss, `9` Rings, `0` Pulse) |
 | `1` – `6` | Jump directly to Classic Modes A–F (`1` Dock … `6` Island) |
 | `K` / `Shift+K` | Next / Previous color theme (8 themes) / 切换配色主题 |
 | `H` | Toggle Hover-Only Minimal Header vs. Pinned Titlebar / 切换极简悬停顶栏 |
@@ -117,7 +130,7 @@ perflite-rs/
     ├── theme.rs            # 8 color palettes (incl. Mono Dark & Paper Light) & formatters
     ├── i18n.rs             # Bilingual Chinese / English string catalog
     ├── widgets.rs          # Custom egui vector charts, AA rings, minimal wave, kitty & table
-    └── modes/              # 10 switchable UI modes (ribbon, swiss, rings, pulse, dock..island)
+    └── modes/              # 14 switchable UI modes (spec..tty, ribbon..pulse, dock..island)
 ```
 
 ---
