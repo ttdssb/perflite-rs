@@ -137,6 +137,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         ),
         "tip.hide" => ("隐藏到系统托盘 (Esc)", "Hide to System Tray (Esc)"),
         "tip.close" => ("退出程序", "Quit PerfLite"),
+        "tip.resize_grip" => (
+            "拖拽边角自由缩放 · 双击还原 100%",
+            "Drag corner/edge to resize · Double-click to reset 100%",
+        ),
         "btn.mini" => ("微条", "Mini"),
         "btn.expand" => ("展开", "Full"),
         "btn.lang" => ("EN", "中"),
@@ -161,6 +165,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "menu.show_hide" => ("显示 / 隐藏窗口", "Show / Hide Window"),
         "menu.quit" => ("退出 PerfLite", "Quit PerfLite"),
         "menu.opacity" => ("背景透明度", "Opacity"),
+        "menu.scale" => ("窗口缩放", "Window Scale"),
+        "menu.scale_sub" => ("窗口缩放 (Ctrl+滚轮)", "Window Scale (Ctrl+Wheel)"),
+        "menu.scale_reset" => ("还原 100%", "Reset 100%"),
+        "menu.reset_all_scales" => ("重置全部模式缩放", "Reset All Mode Scales"),
         "menu.rate" => ("采样间隔", "Refresh Rate"),
         "menu.rate.500" => ("0.5 秒 (高频)", "0.5s (Fast)"),
         "menu.rate.1000" => ("1.0 秒 (推荐)", "1.0s (Balanced)"),
@@ -215,6 +223,8 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             "Click-Through ON (Use Tray)",
         ),
         "toast.click_through_off" => ("鼠标穿透已关闭", "Click-Through OFF"),
+        "toast.scale_reset" => ("缩放已还原 100%", "Scale reset to 100%"),
+        "toast.scales_all_reset" => ("已重置全部模式缩放", "All mode scales reset"),
 
         // Minimalist Modes G / H / I / J
         "ribbon.detail_tip" => ("展开/收起单行详情", "Toggle Detail Strip"),

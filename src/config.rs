@@ -1,5 +1,6 @@
 //! Persistent JSON configuration stored alongside the executable (with CWD fallback).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -9,6 +10,9 @@ use crate::i18n::Lang;
 use crate::modes::UiMode;
 use crate::theme::ThemeId;
 use crate::widgets::SortBy;
+
+pub const MIN_SCALE: f32 = 0.65;
+pub const MAX_SCALE: f32 = 1.80;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -33,6 +37,8 @@ pub struct AppConfig {
     pub auto_hide_header: Option<bool>,
     pub x: Option<f32>,
     pub y: Option<f32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mode_scales: BTreeMap<String, f32>,
 }
 
 impl Default for AppConfig {
@@ -55,6 +61,7 @@ impl Default for AppConfig {
             auto_hide_header: None,
             x: None,
             y: None,
+            mode_scales: BTreeMap::new(),
         }
     }
 }
@@ -107,6 +114,30 @@ impl AppConfig {
         let _ = fs::write(Self::cwd_config_path(), json);
     }
 
+    /// Return the sanitized window scale for `mode` in `MIN_SCALE..=MAX_SCALE` (default `1.0`).
+    pub fn scale_for(&self, mode: UiMode) -> f32 {
+        self.mode_scales
+            .get(mode.as_str())
+            .copied()
+            .filter(|v| v.is_finite())
+            .map(|v| (v.clamp(MIN_SCALE, MAX_SCALE) * 100.0).round() / 100.0)
+            .unwrap_or(1.0)
+    }
+
+    /// Persist a sanitized scale for `mode`; values within `0.005` of `1.0` are removed to keep `config.json` clean.
+    pub fn set_scale_for(&mut self, mode: UiMode, scale: f32) {
+        if !scale.is_finite() {
+            self.mode_scales.remove(mode.as_str());
+            return;
+        }
+        let s = (scale.clamp(MIN_SCALE, MAX_SCALE) * 100.0).round() / 100.0;
+        if (s - 1.0).abs() < 0.005 {
+            self.mode_scales.remove(mode.as_str());
+        } else {
+            self.mode_scales.insert(mode.as_str().to_owned(), s);
+        }
+    }
+
     fn sanitize(&mut self) {
         if !self.alpha.is_finite() {
             self.alpha = 0.92;
@@ -129,5 +160,17 @@ impl AppConfig {
                 self.y = None;
             }
         }
+        self.mode_scales.retain(|_, v| {
+            if !v.is_finite() {
+                return false;
+            }
+            let s = (v.clamp(MIN_SCALE, MAX_SCALE) * 100.0).round() / 100.0;
+            if (s - 1.0).abs() < 0.005 {
+                false
+            } else {
+                *v = s;
+                true
+            }
+        });
     }
 }

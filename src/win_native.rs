@@ -9,7 +9,7 @@ use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{
-    FreeLibrary, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HMODULE, HWND, NO_ERROR,
+    FreeLibrary, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HMODULE, HWND, NO_ERROR, POINT, RECT,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -39,9 +39,9 @@ use windows_sys::Win32::System::SystemInformation::{
     SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
-    HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    GetCursorPos, GetWindowLongPtrW, GetWindowRect, SetLayeredWindowAttributes, SetWindowLongPtrW,
+    SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, WS_EX_LAYERED, WS_EX_TRANSPARENT,
 };
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -179,6 +179,53 @@ pub fn set_window_topmost(hwnd: isize, topmost: bool) {
             0,
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Query the current physical screen cursor coordinates via `GetCursorPos`.
+pub fn get_cursor_pos_phys() -> Option<(i32, i32)> {
+    unsafe {
+        let mut pt: POINT = zeroed();
+        if GetCursorPos(&mut pt) != 0 {
+            Some((pt.x, pt.y))
+        } else {
+            None
+        }
+    }
+}
+
+/// Query the window's physical bounding rectangle `(left, top, right, bottom)` via `GetWindowRect`.
+pub fn get_window_rect_phys(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    if hwnd == 0 {
+        return None;
+    }
+    let hwnd = hwnd as HWND;
+    unsafe {
+        let mut rect: RECT = zeroed();
+        if GetWindowRect(hwnd, &mut rect) != 0 {
+            Some((rect.left, rect.top, rect.right, rect.bottom))
+        } else {
+            None
+        }
+    }
+}
+
+/// Move and resize a window atomically in physical screen pixels without changing Z-order or focus.
+pub fn set_window_pos_phys(hwnd: isize, x: i32, y: i32, w: i32, h: i32) {
+    if hwnd == 0 || w <= 0 || h <= 0 {
+        return;
+    }
+    let hwnd = hwnd as HWND;
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            null_mut(),
+            x,
+            y,
+            w,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
         );
     }
 }

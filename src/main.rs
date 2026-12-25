@@ -15,7 +15,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use crate::app::{target_width_for, PerfLiteApp};
-use crate::config::AppConfig;
+use crate::config::{AppConfig, MAX_SCALE, MIN_SCALE};
 use crate::i18n::Lang;
 use crate::modes::UiMode;
 use crate::theme::ThemeId;
@@ -27,6 +27,7 @@ pub struct LaunchArgs {
     pub mode: Option<UiMode>,
     pub lang: Option<Lang>,
     pub theme: Option<ThemeId>,
+    pub scale: Option<f32>,
     pub capture_demo: Option<PathBuf>,
     pub ribbon_compact: Option<bool>,
     pub ribbon_detail: Option<bool>,
@@ -48,6 +49,7 @@ fn print_help() {
                                     macchiato, mocha, latte, tokyo, nord, gruvbox,\n\
                                     mono_dark (mono), paper_light (paper)\n\
            --lang <LANG>            Interface language: zh | en\n\
+           --scale <FLOAT>          Window vector scale factor (0.65..=1.80, e.g. 0.75, 1.0, 1.35)\n\
            --ribbon-compact         Start Zen Ribbon in ultra-compact Nano Badge state\n\
            --ribbon-detail          Start Zen Ribbon with the single-line detail strip open\n\
            --auto-hide-header       Force hover-only minimal floating toolbar on all modes\n\
@@ -82,6 +84,12 @@ fn parse_cli_args() -> LaunchArgs {
             if let Some(val) = args.next() {
                 parsed.theme = Some(ThemeId::from_str(&val));
             }
+        } else if let Some(val) = arg.strip_prefix("--scale=") {
+            parsed.scale = parse_scale_arg(val);
+        } else if arg == "--scale" {
+            if let Some(val) = args.next() {
+                parsed.scale = parse_scale_arg(&val);
+            }
         } else if arg == "--ribbon-compact" {
             parsed.ribbon_compact = Some(true);
         } else if arg == "--ribbon-detail" {
@@ -102,6 +110,14 @@ fn parse_cli_args() -> LaunchArgs {
     }
 
     parsed
+}
+
+fn parse_scale_arg(raw: &str) -> Option<f32> {
+    raw.trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(|v| (v.clamp(MIN_SCALE, MAX_SCALE) * 100.0).round() / 100.0)
 }
 
 fn load_window_icon() -> Option<egui::IconData> {
@@ -201,6 +217,11 @@ fn main() -> eframe::Result<()> {
     let initial_ribbon_detail = launch.ribbon_detail.unwrap_or(cfg.ribbon_detail);
     let initial_auto_hide = launch.auto_hide_header.or(cfg.auto_hide_header);
 
+    let initial_scale = launch
+        .scale
+        .unwrap_or_else(|| cfg.scale_for(initial_mode))
+        .clamp(MIN_SCALE, MAX_SCALE);
+
     let initial_w = target_width_for(initial_mode, cfg.hud_horizontal, initial_ribbon_compact);
     let initial_h = initial_height_hint(
         initial_mode,
@@ -209,15 +230,20 @@ fn main() -> eframe::Result<()> {
         initial_ribbon_detail,
         initial_auto_hide,
     );
+    // At startup window creation egui_ctx.zoom_factor() is still 1.0, so winit maps
+    // ViewportBuilder logical sizes by native_pixels_per_point only; multiply by initial_scale
+    // so the initial OS physical size matches the scaled vector layout from frame 0.
+    let init_win_w = (initial_w * initial_scale).round().max(130.0);
+    let init_win_h = (initial_h * initial_scale).round().max(22.0);
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("PerfLite")
         .with_decorations(false)
-        .with_resizable(false)
+        .with_resizable(true)
         .with_taskbar(false)
         .with_transparent(false)
-        .with_inner_size([initial_w, initial_h])
-        .with_min_inner_size([180.0, 28.0]);
+        .with_inner_size([init_win_w, init_win_h])
+        .with_min_inner_size([130.0, 22.0]);
 
     if cfg.topmost {
         viewport = viewport.with_always_on_top();

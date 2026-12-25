@@ -3,6 +3,7 @@
 //! hover-only zero-chrome micro-toolbar, right-click context menu, grouped mode picker,
 //! 2x4 theme grid settings popup, shortcuts, feedback toast, system tray, and persistence.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,9 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Id,
-    Key, Layout, Margin, Order, PointerButton, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
-    Vec2, ViewportCommand, WindowLevel,
+    self, Align, Align2, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily,
+    FontId, Id, Key, Layout, Margin, Order, PointerButton, Pos2, Rect, RichText, Sense, Stroke,
+    StrokeKind, Vec2, ViewportCommand, WindowLevel,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tray_icon::menu::{
@@ -26,7 +27,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, ShowWindow, SystemParametersInfoW, SPI_GETWORKAREA, SW_HIDE, SW_SHOW,
 };
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, MAX_SCALE, MIN_SCALE};
 use crate::i18n::{self as I, Lang};
 use crate::modes::{self, ModeState, UiMode};
 use crate::telemetry::{TelemetryEngine, TelemetrySnapshot};
@@ -65,12 +66,92 @@ pub fn target_width_for(mode: UiMode, hud_horizontal: bool, ribbon_compact: bool
     }
 }
 
+const TRAY_SCALE_PRESETS: [i32; 6] = [75, 85, 100, 115, 130, 150];
+const SCALE_STEP: f32 = 0.05;
+
+#[inline]
+fn sanitize_scale(scale: f32) -> f32 {
+    if !scale.is_finite() {
+        return 1.0;
+    }
+    (scale.clamp(MIN_SCALE, MAX_SCALE) * 100.0).round() / 100.0
+}
+
+#[inline]
+fn native_ppp(ctx: &egui::Context) -> f32 {
+    ctx.native_pixels_per_point().unwrap_or(1.0).max(0.5)
+}
+
+fn work_area_phys() -> Option<(i32, i32, i32, i32)> {
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let ok = unsafe {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rect as *mut RECT as *mut _, 0)
+    };
+    if ok != 0 && rect.right > rect.left && rect.bottom > rect.top {
+        Some((rect.left, rect.top, rect.right, rect.bottom))
+    } else {
+        None
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum ResizeDir {
+    N,
+    S,
+    E,
+    W,
+    NE,
+    NW,
+    SE,
+    SW,
+}
+
+impl ResizeDir {
+    fn cursor_icon(self) -> CursorIcon {
+        match self {
+            Self::E | Self::W => CursorIcon::ResizeHorizontal,
+            Self::N | Self::S => CursorIcon::ResizeVertical,
+            Self::NW | Self::SE => CursorIcon::ResizeNwSe,
+            Self::NE | Self::SW => CursorIcon::ResizeNeSw,
+        }
+    }
+
+    #[inline]
+    fn pins_right(self) -> bool {
+        matches!(self, Self::W | Self::NW | Self::SW)
+    }
+
+    #[inline]
+    fn pins_bottom(self) -> bool {
+        matches!(self, Self::N | Self::NE | Self::NW)
+    }
+}
+
+struct ResizeDragState {
+    dir: ResizeDir,
+    start_cursor_phys: (i32, i32),
+    start_rect_phys: (i32, i32, i32, i32),
+    base_w_phys_at_1x: f32,
+    base_h_phys_at_1x: f32,
+    chrome_dw: i32,
+    chrome_dh: i32,
+    last_applied_rect: (i32, i32, i32, i32),
+    moved: bool,
+}
+
 #[derive(Clone, Debug)]
 enum TrayAction {
     CycleMode,
     SetMode(UiMode),
     SetTheme(ThemeId),
     SetLang(Lang),
+    SetScale(f32),
+    ResetAllScales,
     ToggleAutoHideHeader,
     ToggleTopmost,
     ToggleClickThrough,
@@ -86,6 +167,9 @@ struct TrayController {
     mode_items: Vec<(UiMode, CheckMenuItem)>,
     theme_submenu: Submenu,
     theme_items: Vec<(ThemeId, CheckMenuItem)>,
+    scale_submenu: Submenu,
+    scale_items: Vec<(i32, CheckMenuItem)>,
+    reset_all_scales_item: MenuItem,
     lang_submenu: Submenu,
     lang_zh_item: CheckMenuItem,
     lang_en_item: CheckMenuItem,
@@ -104,6 +188,7 @@ impl TrayController {
         mode: UiMode,
         theme: ThemeId,
         lang: Lang,
+        current_scale: f32,
         auto_hide_effective: bool,
         topmost: bool,
         queue: Arc<Mutex<Vec<TrayAction>>>,
@@ -152,6 +237,26 @@ impl TrayController {
             theme_items.push((tid, item));
         }
         let _ = menu.append(&theme_submenu);
+
+        let scale_submenu = Submenu::new(I::tr(lang, "menu.scale_sub"), true);
+        let cur_pct = (current_scale * 100.0).round() as i32;
+        let mut scale_items = Vec::with_capacity(TRAY_SCALE_PRESETS.len());
+        for pct in TRAY_SCALE_PRESETS {
+            let id = MenuId::new(format!("scale:{pct}"));
+            let item =
+                CheckMenuItem::with_id(id, format!("{pct}%"), true, (cur_pct - pct).abs() <= 1, None);
+            let _ = scale_submenu.append(&item);
+            scale_items.push((pct, item));
+        }
+        let _ = scale_submenu.append(&PredefinedMenuItem::separator());
+        let reset_all_scales_item = MenuItem::with_id(
+            MenuId::new("scale:reset_all"),
+            I::tr(lang, "menu.reset_all_scales"),
+            true,
+            None,
+        );
+        let _ = scale_submenu.append(&reset_all_scales_item);
+        let _ = menu.append(&scale_submenu);
 
         let lang_submenu = Submenu::new(I::tr(lang, "menu.language"), true);
         let lang_zh_item = CheckMenuItem::with_id(
@@ -242,6 +347,11 @@ impl TrayController {
                 "quit" => Some(TrayAction::Quit),
                 "lang:zh" => Some(TrayAction::SetLang(Lang::Zh)),
                 "lang:en" => Some(TrayAction::SetLang(Lang::En)),
+                "scale:reset_all" => Some(TrayAction::ResetAllScales),
+                _ if id.starts_with("scale:") => id[6..]
+                    .parse::<u32>()
+                    .ok()
+                    .map(|pct| TrayAction::SetScale(pct as f32 / 100.0)),
                 _ if id.starts_with("mode:") => {
                     Some(TrayAction::SetMode(UiMode::from_str(&id[5..])))
                 }
@@ -317,6 +427,9 @@ impl TrayController {
             mode_items,
             theme_submenu,
             theme_items,
+            scale_submenu,
+            scale_items,
+            reset_all_scales_item,
             lang_submenu,
             lang_zh_item,
             lang_en_item,
@@ -336,6 +449,7 @@ impl TrayController {
         mode: UiMode,
         theme: ThemeId,
         lang: Lang,
+        current_scale: f32,
         auto_hide_effective: bool,
         topmost: bool,
         click_through: bool,
@@ -346,6 +460,10 @@ impl TrayController {
         }
         for (tid, item) in &self.theme_items {
             item.set_checked(*tid == theme);
+        }
+        let cur_pct = (current_scale * 100.0).round() as i32;
+        for (pct, item) in &self.scale_items {
+            item.set_checked((cur_pct - *pct).abs() <= 1);
         }
         self.lang_zh_item.set_checked(lang == Lang::Zh);
         self.lang_en_item.set_checked(lang == Lang::En);
@@ -364,6 +482,9 @@ impl TrayController {
         for (tid, item) in &self.theme_items {
             item.set_text(I::tr(lang, tid.i18n_key()));
         }
+        self.scale_submenu.set_text(I::tr(lang, "menu.scale_sub"));
+        self.reset_all_scales_item
+            .set_text(I::tr(lang, "menu.reset_all_scales"));
         self.lang_submenu.set_text(I::tr(lang, "menu.language"));
         self.lang_zh_item.set_text(I::tr(lang, "menu.lang.zh"));
         self.lang_en_item.set_text(I::tr(lang, "menu.lang.en"));
@@ -526,6 +647,7 @@ pub struct PerfLiteApp {
     click_through: bool,
     paused: bool,
     auto_hide_header: Option<bool>,
+    mode_scales: BTreeMap<String, f32>,
     mode_state: ModeState,
 
     // Popups, context menu & feedback toast
@@ -534,8 +656,10 @@ pub struct PerfLiteApp {
     context_menu_pos: Option<Pos2>,
     mode_btn_rect: Rect,
     cfg_btn_rect: Rect,
+    hover_toolbar_rect: Rect,
     toast: Option<(String, Instant)>,
     last_wheel_switch: Option<Instant>,
+    last_scale_wheel: Option<Instant>,
 
     // Native window & layout tracking
     hwnd: Option<isize>,
@@ -544,11 +668,15 @@ pub struct PerfLiteApp {
     visible: bool,
     visible_flag: Arc<AtomicBool>,
     last_sent_size: Vec2,
+    last_sent_scale: f32,
+    /// Outer top-left window position in OS logical DIPs (`phys / native_ppp`),
+    /// completely invariant across egui `zoom_factor` changes.
     last_outer_pos: Option<Pos2>,
     initial_positioned: bool,
     suppress_snap_until: Option<Instant>,
     pending_save_at: Option<Instant>,
     dragging: bool,
+    resize_drag: Option<ResizeDragState>,
     last_anim_tick: Instant,
 
     // System tray
@@ -562,7 +690,7 @@ pub struct PerfLiteApp {
 impl PerfLiteApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
-        cfg: AppConfig,
+        mut cfg: AppConfig,
         launch: LaunchArgs,
     ) -> Self {
         setup_fonts(&cc.egui_ctx);
@@ -571,9 +699,20 @@ impl PerfLiteApp {
         let lang = launch.lang.unwrap_or(cfg.lang);
         let theme = launch.theme.unwrap_or(cfg.theme);
         let auto_hide_header = launch.auto_hide_header.or(cfg.auto_hide_header);
+        if let Some(cli_scale) = launch.scale {
+            cfg.set_scale_for(mode, cli_scale);
+        }
+        let mode_scales = cfg.mode_scales.clone();
+        let initial_scale = cfg.scale_for(mode);
+
         let palette = T::palette(theme);
         T::apply_egui_visuals(&cc.egui_ctx, &palette);
         configure_compact_styles(&cc.egui_ctx);
+        // Disable egui's built-in ±10% keyboard zoom so our ±5% per-mode zoom has exclusive control.
+        cc.egui_ctx.options_mut(|o| {
+            o.zoom_with_keyboard = false;
+            o.zoom_factor = initial_scale;
+        });
 
         let mode_state = ModeState {
             dock_mini: cfg.dock_mini,
@@ -598,6 +737,7 @@ impl PerfLiteApp {
                 mode,
                 theme,
                 lang,
+                initial_scale,
                 auto_hide_effective,
                 cfg.topmost,
                 Arc::clone(&tray_queue),
@@ -640,25 +780,30 @@ impl PerfLiteApp {
             click_through: false,
             paused: false,
             auto_hide_header,
+            mode_scales,
             mode_state,
             mode_picker_open: false,
             settings_open: false,
             context_menu_pos: None,
             mode_btn_rect: Rect::NOTHING,
             cfg_btn_rect: Rect::NOTHING,
+            hover_toolbar_rect: Rect::NOTHING,
             toast: None,
             last_wheel_switch: None,
+            last_scale_wheel: None,
             hwnd,
             hwnd_shared,
             native_applied: false,
             visible: true,
             visible_flag,
             last_sent_size: Vec2::new(initial_w, 0.0),
+            last_sent_scale: initial_scale,
             last_outer_pos: initial_pos,
             initial_positioned: false,
             suppress_snap_until: None,
             pending_save_at: None,
             dragging: false,
+            resize_drag: None,
             last_anim_tick: Instant::now(),
             tray,
             tray_queue,
@@ -681,6 +826,12 @@ impl PerfLiteApp {
                 app.lang = first.lang;
                 app.palette = T::palette(app.theme);
                 T::apply_egui_visuals(&cc.egui_ctx, &app.palette);
+                if let Some(cli_scale) = launch.scale {
+                    app.set_scale_entry(app.mode, cli_scale);
+                }
+                let s = app.current_scale();
+                cc.egui_ctx.options_mut(|o| o.zoom_factor = s);
+                app.last_sent_scale = s;
             }
         }
 
@@ -696,6 +847,64 @@ impl PerfLiteApp {
     fn effective_auto_hide(&self) -> bool {
         self.auto_hide_header
             .unwrap_or_else(|| self.mode.is_minimal())
+    }
+
+    #[inline]
+    fn current_scale(&self) -> f32 {
+        self.mode_scales
+            .get(self.mode.as_str())
+            .copied()
+            .map(sanitize_scale)
+            .unwrap_or(1.0)
+    }
+
+    fn set_scale_entry(&mut self, mode: UiMode, scale: f32) -> f32 {
+        let s = sanitize_scale(scale);
+        if (s - 1.0).abs() < 0.005 {
+            self.mode_scales.remove(mode.as_str());
+        } else {
+            self.mode_scales.insert(mode.as_str().to_owned(), s);
+        }
+        s
+    }
+
+    fn format_scale_toast(&self, scale: f32) -> String {
+        let pct = (scale * 100.0).round() as i32;
+        match self.lang {
+            Lang::Zh => format!("缩放 {pct}%"),
+            Lang::En => format!("Scale {pct}%"),
+        }
+    }
+
+    fn set_current_scale(&mut self, ctx: &egui::Context, new_scale: f32, show_toast_msg: bool) {
+        let prev = self.current_scale();
+        let s = self.set_scale_entry(self.mode, new_scale);
+        ctx.set_zoom_factor(s);
+        self.sync_tray_state();
+        if (s - prev).abs() >= 0.004 {
+            self.schedule_config_save();
+        }
+        if show_toast_msg {
+            let msg = self.format_scale_toast(s);
+            self.show_toast(ctx, msg);
+        }
+        ctx.request_repaint();
+    }
+
+    fn reset_current_scale(&mut self, ctx: &egui::Context) {
+        self.set_scale_entry(self.mode, 1.0);
+        ctx.set_zoom_factor(1.0);
+        self.sync_tray_state();
+        self.save_config_now();
+        self.show_toast(ctx, I::tr(self.lang, "toast.scale_reset"));
+    }
+
+    fn reset_all_scales(&mut self, ctx: &egui::Context) {
+        self.mode_scales.clear();
+        ctx.set_zoom_factor(1.0);
+        self.sync_tray_state();
+        self.save_config_now();
+        self.show_toast(ctx, I::tr(self.lang, "toast.scales_all_reset"));
     }
 
     fn build_config(&self) -> AppConfig {
@@ -717,6 +926,7 @@ impl PerfLiteApp {
             auto_hide_header: self.auto_hide_header,
             x: self.last_outer_pos.map(|p| p.x),
             y: self.last_outer_pos.map(|p| p.y),
+            mode_scales: self.mode_scales.clone(),
         }
     }
 
@@ -784,6 +994,7 @@ impl PerfLiteApp {
                 self.mode,
                 self.theme,
                 self.lang,
+                self.current_scale(),
                 self.effective_auto_hide(),
                 self.topmost,
                 self.click_through,
@@ -796,6 +1007,7 @@ impl PerfLiteApp {
         self.mode = new_mode;
         self.mode_picker_open = false;
         self.context_menu_pos = None;
+        ctx.set_zoom_factor(self.current_scale());
         self.apply_native_effects();
         self.sync_tray_state();
         self.save_config_now();
@@ -956,7 +1168,7 @@ impl PerfLiteApp {
     }
 
     fn handle_mode_wheel(&mut self, ctx: &egui::Context, hovered: bool) {
-        if !hovered {
+        if !hovered || ctx.input(|i| i.modifiers.ctrl) {
             return;
         }
         let scroll_y = ctx.input(|i| i.raw_scroll_delta.y);
@@ -1014,99 +1226,137 @@ impl PerfLiteApp {
         ctx.send_viewport_cmd(ViewportCommand::Close);
     }
 
-    fn work_area_logical(&self, ctx: &egui::Context) -> Option<Rect> {
-        let mut rect = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        let ok = unsafe {
-            SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rect as *mut RECT as *mut _, 0)
-        };
-        if ok != 0 {
-            let ppp = ctx.pixels_per_point().max(0.5);
+    /// Monitor work area in OS logical DIPs (`phys / native_ppp`), independent of `zoom_factor`.
+    fn work_area_os(&self, ctx: &egui::Context) -> Option<Rect> {
+        let nppp = native_ppp(ctx);
+        if let Some((l, t, r, b)) = work_area_phys() {
             return Some(Rect::from_min_max(
-                Pos2::new(rect.left as f32 / ppp, rect.top as f32 / ppp),
-                Pos2::new(rect.right as f32 / ppp, rect.bottom as f32 / ppp),
+                Pos2::new(l as f32 / nppp, t as f32 / nppp),
+                Pos2::new(r as f32 / nppp, b as f32 / nppp),
             ));
         }
+        let zoom = ctx.zoom_factor().max(0.1);
         ctx.input(|i| i.viewport().monitor_size)
-            .map(|sz| Rect::from_min_size(Pos2::ZERO, sz))
+            .map(|sz| Rect::from_min_size(Pos2::ZERO, sz * zoom))
     }
 
-    fn current_outer_pos(&self, ctx: &egui::Context) -> Option<Pos2> {
+    /// Current outer window rectangle in OS logical DIPs (`phys / native_ppp`).
+    fn current_outer_rect_os(&self, ctx: &egui::Context) -> Option<Rect> {
+        let nppp = native_ppp(ctx);
+        if let Some(hwnd) = self.hwnd {
+            if let Some((l, t, r, b)) = crate::win_native::get_window_rect_phys(hwnd) {
+                return Some(Rect::from_min_max(
+                    Pos2::new(l as f32 / nppp, t as f32 / nppp),
+                    Pos2::new(r as f32 / nppp, b as f32 / nppp),
+                ));
+            }
+        }
+        let zoom = ctx.zoom_factor().max(0.1);
+        ctx.input(|i| i.viewport().outer_rect).map(|r| {
+            Rect::from_min_max(
+                (r.min.to_vec2() * zoom).to_pos2(),
+                (r.max.to_vec2() * zoom).to_pos2(),
+            )
+        })
+    }
+
+    fn current_outer_pos_os(&self, ctx: &egui::Context) -> Option<Pos2> {
         if self
             .suppress_snap_until
             .is_some_and(|t| Instant::now() < t)
         {
             return self.last_outer_pos;
         }
-        ctx.input(|i| i.viewport().outer_rect)
+        self.current_outer_rect_os(ctx)
             .map(|r| r.min)
             .or(self.last_outer_pos)
     }
 
+    /// Move outer window to `pos_os` (OS logical DIPs) cleanly across any active `zoom_factor`.
+    /// `egui-winit 0.31.1` multiplies `ViewportCommand::OuterPosition` by `native_ppp * ctx.zoom_factor()`,
+    /// so dividing by `ctx.zoom_factor()` cancels zoom identically and lands on exact physical pixels.
+    fn send_outer_pos_os(&self, ctx: &egui::Context, pos_os: Pos2) {
+        let zoom = ctx.zoom_factor().max(0.1);
+        let pos_egui = (pos_os.to_vec2() / zoom).to_pos2();
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos_egui));
+    }
+
     fn reset_position(&mut self, ctx: &egui::Context) {
-        let w = target_width_for(
+        let scale = self.current_scale();
+        let w_os = target_width_for(
             self.mode,
             self.mode_state.hud_horizontal,
             self.mode_state.ribbon_compact,
-        );
-        if let Some(wa) = self.work_area_logical(ctx) {
+        ) * scale;
+        if let Some(wa) = self.work_area_os(ctx) {
             let (nx, ny) = if self.capture.is_some() {
-                ((wa.left() + 64.0).min((wa.right() - w).max(wa.left())), wa.top() + 48.0)
+                (
+                    (wa.left() + 64.0).min((wa.right() - w_os).max(wa.left())),
+                    wa.top() + 48.0,
+                )
             } else {
-                ((wa.right() - w - 18.0).max(wa.left()), (wa.top() + 28.0).max(wa.top()))
+                (
+                    (wa.right() - w_os - 18.0).max(wa.left()),
+                    (wa.top() + 28.0).max(wa.top()),
+                )
             };
             let pos = Pos2::new(nx, ny);
             self.last_outer_pos = Some(pos);
             self.suppress_snap_until = Some(Instant::now() + Duration::from_millis(220));
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
+            self.send_outer_pos_os(ctx, pos);
             self.save_config_now();
         }
     }
 
-    fn anchor_adjust_x(&mut self, ctx: &egui::Context, prev_pos: Pos2, prev_w: f32, new_w: f32) {
-        let Some(wa) = self.work_area_logical(ctx) else {
+    fn anchor_adjust_x_os(
+        &mut self,
+        ctx: &egui::Context,
+        prev_pos_os: Pos2,
+        prev_w_os: f32,
+        new_w_os: f32,
+        new_h_os: f32,
+    ) {
+        let Some(wa) = self.work_area_os(ctx) else {
             return;
         };
-        let prev_center_x = prev_pos.x + prev_w * 0.5;
-        let prev_right = prev_pos.x + prev_w;
+        let prev_center_x = prev_pos_os.x + prev_w_os * 0.5;
+        let prev_right = prev_pos_os.x + prev_w_os;
         let nx = if (prev_center_x - wa.center().x).abs() < 120.0 {
             // Preserve top-center alignment (ideal for Zen Ribbon)
-            prev_center_x - new_w * 0.5
+            prev_center_x - new_w_os * 0.5
         } else if prev_right > wa.center().x + 60.0 {
             // Preserve right edge alignment
-            prev_right - new_w
+            prev_right - new_w_os
         } else {
             // Preserve left edge alignment
-            prev_pos.x
+            prev_pos_os.x
         };
-        let nx = nx.clamp(wa.left(), (wa.right() - new_w).max(wa.left()));
-        let ny = prev_pos.y.clamp(wa.top(), (wa.bottom() - 40.0).max(wa.top()));
+        let nx = nx.clamp(wa.left(), (wa.right() - new_w_os).max(wa.left()));
+        let max_y = (wa.bottom() - new_h_os.min(wa.height())).max(wa.top());
+        let ny = prev_pos_os.y.clamp(wa.top(), max_y);
         let new_pos = Pos2::new(nx, ny);
         self.last_outer_pos = Some(new_pos);
         self.suppress_snap_until = Some(Instant::now() + Duration::from_millis(220));
-        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(new_pos));
+        self.send_outer_pos_os(ctx, new_pos);
     }
 
     fn snap_position_if_moved(&mut self, ctx: &egui::Context) {
         if !self.initial_positioned
+            || self.resize_drag.is_some()
             || self
                 .suppress_snap_until
                 .is_some_and(|t| Instant::now() < t)
         {
             return;
         }
-        let Some(outer) = ctx.input(|i| i.viewport().outer_rect) else {
+        let Some(outer) = self.current_outer_rect_os(ctx) else {
             return;
         };
         let pos = outer.min;
         if let Some(prev) = self.last_outer_pos {
             if (pos.x - prev.x).abs() > 1.0 || (pos.y - prev.y).abs() > 1.0 {
                 let mut snapped = pos;
-                if let Some(wa) = self.work_area_logical(ctx) {
+                if let Some(wa) = self.work_area_os(ctx) {
                     let snap = 16.0;
                     let win_center_x = snapped.x + outer.width() * 0.5;
                     if (snapped.x - wa.left()).abs() < snap {
@@ -1123,7 +1373,7 @@ impl PerfLiteApp {
                     }
                 }
                 if (snapped.x - pos.x).abs() > 0.5 || (snapped.y - pos.y).abs() > 0.5 {
-                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(snapped));
+                    self.send_outer_pos_os(ctx, snapped);
                 }
                 self.last_outer_pos = Some(snapped);
                 self.schedule_config_save();
@@ -1153,6 +1403,11 @@ impl PerfLiteApp {
                 }
                 TrayAction::SetTheme(t) => self.set_theme(ctx, t, true),
                 TrayAction::SetLang(l) => self.set_language(ctx, l),
+                TrayAction::SetScale(s) => {
+                    self.set_current_scale(ctx, s, true);
+                    self.save_config_now();
+                }
+                TrayAction::ResetAllScales => self.reset_all_scales(ctx),
                 TrayAction::ToggleAutoHideHeader => self.toggle_auto_hide_header(ctx),
                 TrayAction::ToggleTopmost => self.toggle_topmost(ctx),
                 TrayAction::ToggleClickThrough => self.toggle_click_through(ctx),
@@ -1183,10 +1438,29 @@ impl PerfLiteApp {
         let mut key_t = false;
         let mut key_space = false;
         let mut key_esc = false;
+        let mut scale_delta: f32 = 0.0;
+        let mut scale_reset = false;
+        let mut wheel_scale_y: f32 = 0.0;
 
         ctx.input(|i| {
             if i.key_pressed(Key::Tab) {
                 step_mode = if i.modifiers.shift { -1 } else { 1 };
+            }
+            if i.modifiers.ctrl && !i.modifiers.alt {
+                if i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals) {
+                    scale_delta += SCALE_STEP;
+                }
+                if i.key_pressed(Key::Minus) {
+                    scale_delta -= SCALE_STEP;
+                }
+                if i.key_pressed(Key::Num0) {
+                    scale_reset = true;
+                }
+                if i.raw_scroll_delta.y.abs() >= 1.0 {
+                    wheel_scale_y = i.raw_scroll_delta.y;
+                } else if i.smooth_scroll_delta.y.abs() >= 1.0 {
+                    wheel_scale_y = i.smooth_scroll_delta.y;
+                }
             }
             if !i.modifiers.ctrl && !i.modifiers.alt {
                 if i.key_pressed(Key::CloseBracket) {
@@ -1266,6 +1540,29 @@ impl PerfLiteApp {
         if key_space {
             self.toggle_pause(ctx);
         }
+        if self.resize_drag.is_none() {
+            if scale_reset {
+                self.reset_current_scale(ctx);
+            } else if scale_delta.abs() > 0.001 {
+                let next = self.current_scale() + scale_delta;
+                self.set_current_scale(ctx, next, true);
+            } else if wheel_scale_y.abs() >= 1.0 {
+                let now = Instant::now();
+                let ready = self
+                    .last_scale_wheel
+                    .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(45));
+                if ready {
+                    self.last_scale_wheel = Some(now);
+                    let step = if wheel_scale_y > 0.0 {
+                        SCALE_STEP
+                    } else {
+                        -SCALE_STEP
+                    };
+                    let next = self.current_scale() + step;
+                    self.set_current_scale(ctx, next, true);
+                }
+            }
+        }
         if key_esc {
             if self.context_menu_pos.is_some() || self.mode_picker_open || self.settings_open {
                 self.context_menu_pos = None;
@@ -1282,7 +1579,7 @@ impl PerfLiteApp {
         let p = self.palette;
         let lang = self.lang;
 
-        egui::Area::new(Id::new("perflite_hover_micro_toolbar"))
+        let area_resp = egui::Area::new(Id::new("perflite_hover_micro_toolbar"))
             .order(Order::Foreground)
             .anchor(Align2::RIGHT_TOP, Vec2::new(-4.0, 4.0))
             .show(ctx, |ui| {
@@ -1366,6 +1663,315 @@ impl PerfLiteApp {
                         });
                     });
             });
+        self.hover_toolbar_rect = area_resp.response.rect;
+    }
+
+    /// 8-direction frameless border & corner hit detection in egui layout points.
+    fn hit_test_resize_dir(&self, ctx: &egui::Context, auto_hide: bool) -> Option<ResizeDir> {
+        if self.capture.is_some()
+            || self.mode_picker_open
+            || self.settings_open
+            || self.context_menu_pos.is_some()
+            || self.dragging
+        {
+            return None;
+        }
+        let pos = ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))?;
+        let screen = ctx.screen_rect();
+        if !screen.contains(pos) {
+            return None;
+        }
+        if auto_hide && self.hover_toolbar_rect != Rect::NOTHING && self.hover_toolbar_rect.contains(pos)
+        {
+            return None;
+        }
+
+        let short_bar = screen.height() < 64.0;
+        let edge_x = 5.5_f32;
+        let edge_y = if short_bar { 3.5_f32 } else { 5.5_f32 };
+        let top_edge_y = if !auto_hide { 3.5_f32 } else { edge_y };
+        let corner_x = if short_bar { 9.0_f32 } else { 11.0_f32 };
+        let corner_y = if short_bar { 7.0_f32 } else { 11.0_f32 };
+        // Keep the classic titlebar's × close button 100% unobstructed at top-right.
+        let ne_corner_x = if !auto_hide { 6.0_f32 } else { corner_x };
+        let ne_corner_y = if !auto_hide { 6.0_f32 } else { corner_y };
+
+        let d_left = pos.x - screen.left();
+        let d_right = screen.right() - pos.x;
+        let d_top = pos.y - screen.top();
+        let d_bottom = screen.bottom() - pos.y;
+
+        if d_right <= corner_x && d_bottom <= corner_y {
+            Some(ResizeDir::SE)
+        } else if d_left <= corner_x && d_bottom <= corner_y {
+            Some(ResizeDir::SW)
+        } else if d_left <= corner_x && d_top <= corner_y {
+            Some(ResizeDir::NW)
+        } else if d_right <= ne_corner_x && d_top <= ne_corner_y {
+            Some(ResizeDir::NE)
+        } else if d_right <= edge_x {
+            Some(ResizeDir::E)
+        } else if d_left <= edge_x {
+            Some(ResizeDir::W)
+        } else if d_bottom <= edge_y {
+            Some(ResizeDir::S)
+        } else if d_top <= top_edge_y {
+            Some(ResizeDir::N)
+        } else {
+            None
+        }
+    }
+
+    fn begin_resize_drag(&mut self, ctx: &egui::Context, dir: ResizeDir) {
+        let Some(hwnd) = self.hwnd else {
+            return;
+        };
+        let Some(start_cursor_phys) = crate::win_native::get_cursor_pos_phys() else {
+            return;
+        };
+        let Some(start_rect_phys) = crate::win_native::get_window_rect_phys(hwnd) else {
+            return;
+        };
+        let (l, t, r, b) = start_rect_phys;
+        let start_w_outer = (r - l).max(1);
+        let start_h_outer = (b - t).max(1);
+        let start_scale = self.current_scale();
+        let nppp = native_ppp(ctx);
+        let screen_px = ctx.screen_rect().size() * ctx.pixels_per_point().max(0.5);
+        let chrome_dw = (start_w_outer as f32 - screen_px.x).round().clamp(0.0, 16.0) as i32;
+        let chrome_dh = (start_h_outer as f32 - screen_px.y).round().clamp(0.0, 16.0) as i32;
+        let start_inner_w = (start_w_outer - chrome_dw).max(1) as f32;
+        let start_inner_h = (start_h_outer - chrome_dh).max(1) as f32;
+        // Prefer exact unscaled mode dimensions when settled to prevent cumulative rounding drift.
+        let base_w_phys_at_1x = if self.last_sent_size.x > 1.0 {
+            self.last_sent_size.x * nppp
+        } else {
+            (start_inner_w / start_scale).max(1.0)
+        };
+        let base_h_phys_at_1x = if self.last_sent_size.y > 1.0 {
+            self.last_sent_size.y * nppp
+        } else {
+            (start_inner_h / start_scale).max(1.0)
+        };
+
+        self.engine.set_drag_paused(true);
+        self.resize_drag = Some(ResizeDragState {
+            dir,
+            start_cursor_phys,
+            start_rect_phys,
+            base_w_phys_at_1x,
+            base_h_phys_at_1x,
+            chrome_dw,
+            chrome_dh,
+            last_applied_rect: (l, t, start_w_outer, start_h_outer),
+            moved: false,
+        });
+        ctx.request_repaint();
+    }
+
+    fn step_resize_drag(&mut self, ctx: &egui::Context) {
+        let Some(drag) = self.resize_drag.as_mut() else {
+            return;
+        };
+
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            let moved = drag.moved;
+            self.resize_drag = None;
+            self.engine.set_drag_paused(false);
+            self.suppress_snap_until = Some(Instant::now() + Duration::from_millis(220));
+            if let Some(rect_os) = self.current_outer_rect_os(ctx) {
+                self.last_outer_pos = Some(rect_os.min);
+            }
+            self.sync_tray_state();
+            if moved {
+                self.save_config_now();
+            }
+            ctx.request_repaint();
+            return;
+        }
+
+        let Some(hwnd) = self.hwnd else {
+            return;
+        };
+        let Some((cur_x, cur_y)) = crate::win_native::get_cursor_pos_phys() else {
+            ctx.request_repaint();
+            return;
+        };
+
+        let dx = (cur_x - drag.start_cursor_phys.0) as f32;
+        let dy = (cur_y - drag.start_cursor_phys.1) as f32;
+        if dx.abs() > 1.0 || dy.abs() > 1.0 {
+            drag.moved = true;
+        }
+
+        let (start_l, start_t, start_r, start_b) = drag.start_rect_phys;
+        let start_inner_w = (start_r - start_l - drag.chrome_dw).max(1) as f32;
+        let start_inner_h = (start_b - start_t - drag.chrome_dh).max(1) as f32;
+
+        let raw_scale = match drag.dir {
+            ResizeDir::E => (start_inner_w + dx) / drag.base_w_phys_at_1x,
+            ResizeDir::W => (start_inner_w - dx) / drag.base_w_phys_at_1x,
+            ResizeDir::S => (start_inner_h + dy) / drag.base_h_phys_at_1x,
+            ResizeDir::N => (start_inner_h - dy) / drag.base_h_phys_at_1x,
+            ResizeDir::SE => {
+                let sx = (start_inner_w + dx) / drag.base_w_phys_at_1x;
+                let sy = (start_inner_h + dy) / drag.base_h_phys_at_1x;
+                0.5 * (sx + sy)
+            }
+            ResizeDir::SW => {
+                let sx = (start_inner_w - dx) / drag.base_w_phys_at_1x;
+                let sy = (start_inner_h + dy) / drag.base_h_phys_at_1x;
+                0.5 * (sx + sy)
+            }
+            ResizeDir::NE => {
+                let sx = (start_inner_w + dx) / drag.base_w_phys_at_1x;
+                let sy = (start_inner_h - dy) / drag.base_h_phys_at_1x;
+                0.5 * (sx + sy)
+            }
+            ResizeDir::NW => {
+                let sx = (start_inner_w - dx) / drag.base_w_phys_at_1x;
+                let sy = (start_inner_h - dy) / drag.base_h_phys_at_1x;
+                0.5 * (sx + sy)
+            }
+        };
+
+        let mut max_scale = MAX_SCALE;
+        let wa_phys = work_area_phys();
+        if let Some((wa_l, wa_t, wa_r, wa_b)) = wa_phys {
+            let max_w = ((wa_r - wa_l - 8 - drag.chrome_dw).max(160)) as f32;
+            let max_h = ((wa_b - wa_t - 8 - drag.chrome_dh).max(40)) as f32;
+            max_scale = max_scale
+                .min(max_w / drag.base_w_phys_at_1x)
+                .min(max_h / drag.base_h_phys_at_1x)
+                .max(MIN_SCALE);
+        }
+
+        let nppp = native_ppp(ctx);
+        let new_scale = sanitize_scale(raw_scale.clamp(MIN_SCALE, max_scale));
+        let min_inner_w_px = (130.0 * nppp).round();
+        let min_inner_h_px = (22.0 * nppp).round();
+        let new_inner_w = (drag.base_w_phys_at_1x * new_scale)
+            .round()
+            .max(min_inner_w_px) as i32;
+        let new_inner_h = (drag.base_h_phys_at_1x * new_scale)
+            .round()
+            .max(min_inner_h_px) as i32;
+        let new_outer_w = new_inner_w + drag.chrome_dw;
+        let new_outer_h = new_inner_h + drag.chrome_dh;
+
+        let mut new_x = if drag.dir.pins_right() {
+            start_r - new_outer_w
+        } else {
+            start_l
+        };
+        let mut new_y = if drag.dir.pins_bottom() {
+            start_b - new_outer_h
+        } else {
+            start_t
+        };
+
+        if let Some((wa_l, wa_t, wa_r, wa_b)) = wa_phys {
+            let max_x = (wa_r - new_outer_w).max(wa_l);
+            let max_y = (wa_b - new_outer_h).max(wa_t);
+            new_x = new_x.clamp(wa_l, max_x);
+            new_y = new_y.clamp(wa_t, max_y);
+        }
+
+        let next_rect = (new_x, new_y, new_outer_w, new_outer_h);
+        let dir_icon = drag.dir.cursor_icon();
+        let rect_changed = next_rect != drag.last_applied_rect;
+        let moved_now = drag.moved;
+        if rect_changed {
+            drag.last_applied_rect = next_rect;
+        }
+        let base_w_egui = drag.base_w_phys_at_1x / nppp;
+        let base_h_egui = drag.base_h_phys_at_1x / nppp;
+
+        if rect_changed {
+            crate::win_native::set_window_pos_phys(hwnd, new_x, new_y, new_outer_w, new_outer_h);
+            self.last_outer_pos = Some(Pos2::new(new_x as f32 / nppp, new_y as f32 / nppp));
+            self.last_sent_size = Vec2::new(base_w_egui, base_h_egui);
+            self.last_sent_scale = new_scale;
+        }
+
+        let prev_scale = self.current_scale();
+        if (new_scale - prev_scale).abs() >= 0.004 || moved_now {
+            self.set_scale_entry(self.mode, new_scale);
+            ctx.set_zoom_factor(new_scale);
+            if moved_now {
+                let pct = (new_scale * 100.0).round() as i32;
+                let msg = match self.lang {
+                    Lang::Zh => format!("缩放 {pct}%"),
+                    Lang::En => format!("Scale {pct}%"),
+                };
+                self.show_toast(ctx, msg);
+            }
+        }
+
+        ctx.set_cursor_icon(dir_icon);
+        ctx.request_repaint();
+    }
+
+    /// Whisper-quiet minimalist 3-dot diagonal corner grip shown ONLY on hover (never in --capture-demo).
+    fn render_corner_resize_grip(&mut self, ctx: &egui::Context) {
+        if self.capture.is_some()
+            || self.mode_picker_open
+            || self.settings_open
+            || self.context_menu_pos.is_some()
+        {
+            return;
+        }
+        let show =
+            self.resize_drag.is_some() || ctx.input(|i| i.pointer.hover_pos().is_some());
+        if !show {
+            return;
+        }
+
+        let p = self.palette;
+        let lang = self.lang;
+        let is_se_drag = self
+            .resize_drag
+            .as_ref()
+            .is_some_and(|d| d.dir == ResizeDir::SE);
+
+        let mut reset_requested = false;
+        egui::Area::new(Id::new("perflite_corner_resize_grip"))
+            .order(Order::Foreground)
+            .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-1.0, -1.0))
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(11.0), Sense::click());
+                let hovered = resp.hovered();
+                if hovered || is_se_drag {
+                    ctx.set_cursor_icon(CursorIcon::ResizeNwSe);
+                }
+                let col = if is_se_drag {
+                    p.pink
+                } else if hovered {
+                    T::with_alpha(p.subtext1, 215)
+                } else {
+                    T::with_alpha(p.overlay0, 120)
+                };
+                let painter = ui.painter();
+                let r = 1.05_f32;
+                let bx = rect.right() - 2.2;
+                let by = rect.bottom() - 2.2;
+                let step = 3.1_f32;
+                // Minimalist 3-dot right-triangle diagonal grip
+                painter.circle_filled(Pos2::new(bx, by), r, col);
+                painter.circle_filled(Pos2::new(bx - step, by), r, col);
+                painter.circle_filled(Pos2::new(bx, by - step), r, col);
+
+                if resp.double_clicked() {
+                    reset_requested = true;
+                }
+                if self.resize_drag.is_none() {
+                    resp.on_hover_text(I::tr(lang, "tip.resize_grip"));
+                }
+            });
+
+        if reset_requested {
+            self.reset_current_scale(ctx);
+        }
     }
 
     /// Streamlined Classic Titlebar with unified `[‹] [Mode Label ▾] [›]` switcher + wheel scroll.
@@ -1375,6 +1981,7 @@ impl PerfLiteApp {
         ctx: &egui::Context,
         snap: &TelemetrySnapshot,
         target_w: f32,
+        hover_resize_dir: Option<ResizeDir>,
     ) {
         let p = self.palette;
         let lang = self.lang;
@@ -1392,12 +1999,15 @@ impl PerfLiteApp {
             Id::new("perflite_titlebar_drag"),
             Sense::click_and_drag(),
         );
-        if drag_resp.drag_started_by(PointerButton::Primary) {
+        if self.resize_drag.is_none()
+            && hover_resize_dir.is_none()
+            && drag_resp.drag_started_by(PointerButton::Primary)
+        {
             self.dragging = true;
             self.engine.set_drag_paused(true);
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
-        if drag_resp.double_clicked() {
+        if hover_resize_dir.is_none() && drag_resp.double_clicked() {
             self.toggle_collapse_current(ctx);
         }
 
@@ -1798,7 +2408,7 @@ impl PerfLiteApp {
             .min(screen.width() - outer_w - 4.0)
             .max(4.0);
         let y = (self.cfg_btn_rect.bottom() + 4.0)
-            .clamp(26.0, (screen.height() - 396.0).max(26.0));
+            .clamp(26.0, (screen.height() - 456.0).max(26.0));
 
         let area_resp = egui::Area::new(Id::new("perflite_settings_popup"))
             .order(Order::Foreground)
@@ -1833,6 +2443,51 @@ impl PerfLiteApp {
                                     .strong()
                                     .size(10.5),
                             );
+                        });
+
+                        // 1b. Window Scale Slider (65% - 180%) + 1:1 reset button
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(
+                                RichText::new(I::tr(lang, "menu.scale"))
+                                    .color(p.subtext1)
+                                    .size(10.5),
+                            );
+                            let mut scale_pct = (self.current_scale() * 100.0).round() as i32;
+                            ui.spacing_mut().slider_width = (popup_w - 134.0).max(46.0);
+                            let slider = ui.add(
+                                egui::Slider::new(&mut scale_pct, 65..=180).show_value(false),
+                            );
+                            if slider.changed() {
+                                self.set_current_scale(ctx, scale_pct as f32 / 100.0, false);
+                            }
+                            ui.label(
+                                RichText::new(format!("{scale_pct}%"))
+                                    .color(p.pink)
+                                    .strong()
+                                    .size(10.0),
+                            );
+                            let is_default = scale_pct == 100;
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("1:1")
+                                            .color(if is_default { p.overlay0 } else { p.text })
+                                            .size(9.5),
+                                    )
+                                    .fill(T::with_alpha(p.surface0, if is_default { 90 } else { 185 }))
+                                    .stroke(Stroke::new(
+                                        1.0_f32,
+                                        T::with_alpha(p.surface2, if is_default { 80 } else { 150 }),
+                                    ))
+                                    .corner_radius(CornerRadius::same(4))
+                                    .min_size(Vec2::new(24.0, 17.0)),
+                                )
+                                .on_hover_text(I::tr(lang, "menu.scale_reset"))
+                                .clicked()
+                            {
+                                self.reset_current_scale(ctx);
+                            }
                         });
 
                         ui.separator();
@@ -2002,6 +2657,13 @@ impl PerfLiteApp {
                             self.reset_position(ctx);
                             self.settings_open = false;
                         }
+
+                        if menu_action_row(ui, popup_w, I::tr(lang, "menu.reset_all_scales"), &p)
+                            .clicked()
+                        {
+                            self.reset_all_scales(ctx);
+                            self.settings_open = false;
+                        }
                     });
             });
 
@@ -2027,7 +2689,7 @@ impl PerfLiteApp {
         const FRAME_PAD: f32 = 16.0;
         let menu_w = (screen.width() - FRAME_PAD - 8.0).clamp(198.0, 248.0);
         let outer_w = menu_w + FRAME_PAD;
-        let est_h = 376.0;
+        let est_h = 408.0;
         let x = anchor
             .x
             .clamp(4.0, (screen.width() - outer_w - 4.0).max(4.0));
@@ -2164,6 +2826,36 @@ impl PerfLiteApp {
                                     .clicked()
                                 {
                                     self.set_theme(ctx, tid, true);
+                                }
+                            }
+                        });
+
+                        // Quick 4-chip Window Scale row (80% | 100% | 120% | 140%)
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            let chip_w = (menu_w - 9.0) * 0.25;
+                            let cur_scale = self.current_scale();
+                            for (val, lbl) in [
+                                (0.80_f32, "80%"),
+                                (1.00_f32, "100%"),
+                                (1.20_f32, "120%"),
+                                (1.40_f32, "140%"),
+                            ] {
+                                let active = (cur_scale - val).abs() < 0.006;
+                                if context_mode_chip(
+                                    ui,
+                                    Vec2::new(chip_w, 21.0),
+                                    lbl,
+                                    active,
+                                    false,
+                                    &p,
+                                )
+                                .on_hover_text(I::tr(lang, "menu.scale_sub"))
+                                .clicked()
+                                {
+                                    self.set_current_scale(ctx, val, true);
+                                    self.save_config_now();
+                                    close_menu = true;
                                 }
                             }
                         });
@@ -2372,6 +3064,7 @@ impl PerfLiteApp {
             self.palette = T::palette(next_theme);
             T::apply_egui_visuals(ctx, &self.palette);
             configure_compact_styles(ctx);
+            ctx.set_zoom_factor(self.current_scale());
             self.apply_native_effects();
             ctx.request_repaint();
             return;
@@ -2427,11 +3120,11 @@ impl eframe::App for PerfLiteApp {
         // Drain system tray & menu actions
         self.process_tray_events(ctx);
 
-        // Keyboard shortcuts
+        // Keyboard shortcuts & Ctrl+Wheel vector zoom
         self.handle_shortcuts(ctx);
 
-        // Right-click anywhere opens crisp context menu (never in --capture-demo)
-        if self.capture.is_none() {
+        // Right-click anywhere opens crisp context menu (never in --capture-demo or during resize)
+        if self.capture.is_none() && self.resize_drag.is_none() {
             if let Some(rpos) = ctx.input(|i| {
                 if i.pointer.secondary_clicked() {
                     i.pointer.interact_pos()
@@ -2443,6 +3136,24 @@ impl eframe::App for PerfLiteApp {
                 self.mode_picker_open = false;
                 self.settings_open = false;
             }
+        }
+
+        // 8-direction frameless edge/corner drag resize (physical-space, zero feedback loop!)
+        let auto_hide_pre = self.effective_auto_hide();
+        let hover_resize_dir = if self.resize_drag.is_some() {
+            None
+        } else {
+            self.hit_test_resize_dir(ctx, auto_hide_pre)
+        };
+        if self.resize_drag.is_none() {
+            if let Some(dir) = hover_resize_dir {
+                if ctx.input(|i| i.pointer.primary_pressed()) {
+                    self.begin_resize_drag(ctx, dir);
+                }
+            }
+        }
+        if self.resize_drag.is_some() {
+            self.step_resize_drag(ctx);
         }
 
         // Track window moves & debounced save
@@ -2501,9 +3212,13 @@ impl eframe::App for PerfLiteApp {
             .show(ctx, |ui| {
                 let full_rect = ui.max_rect();
 
-                // Background empty-space native OS drag (registered BEFORE widgets so controls win)
+                // Background empty-space native OS drag (registered BEFORE widgets so controls win;
+                // never steals drag when cursor is in a resize edge/corner zone)
                 let bg_drag = ui.interact(full_rect, Id::new("perflite_bg_drag"), Sense::drag());
-                if bg_drag.drag_started_by(PointerButton::Primary) {
+                if self.resize_drag.is_none()
+                    && hover_resize_dir.is_none()
+                    && bg_drag.drag_started_by(PointerButton::Primary)
+                {
                     self.dragging = true;
                     self.engine.set_drag_paused(true);
                     ctx.send_viewport_cmd(ViewportCommand::StartDrag);
@@ -2557,7 +3272,7 @@ impl eframe::App for PerfLiteApp {
                     ui.spacing_mut().item_spacing.y = if self.mode.is_minimal() { 0.0 } else { 2.0 };
 
                     if !auto_hide {
-                        self.render_titlebar(ui, ctx, &snap, target_w);
+                        self.render_titlebar(ui, ctx, &snap, target_w, hover_resize_dir);
                     }
 
                     let changed = match self.mode {
@@ -2627,13 +3342,28 @@ impl eframe::App for PerfLiteApp {
         // Hover-only floating micro-toolbar when auto_hide_header is active (never in capture-demo)
         if auto_hide {
             let show_hover_bar = self.capture.is_none()
+                && self.resize_drag.is_none()
                 && (ctx.input(|i| i.pointer.hover_pos().is_some())
                     || self.mode_picker_open
                     || self.settings_open
                     || self.context_menu_pos.is_some());
             if show_hover_bar {
                 self.render_hover_micro_toolbar(ctx);
+            } else {
+                self.hover_toolbar_rect = Rect::NOTHING;
             }
+        } else {
+            self.hover_toolbar_rect = Rect::NOTHING;
+        }
+
+        // Whisper-quiet corner resize grip (hover-only, double-click resets to 100%)
+        self.render_corner_resize_grip(ctx);
+
+        // Apply native resize cursor icon cleanly after widgets so nothing overrides it
+        if let Some(drag) = &self.resize_drag {
+            ctx.set_cursor_icon(drag.dir.cursor_icon());
+        } else if let Some(dir) = hover_resize_dir {
+            ctx.set_cursor_icon(dir.cursor_icon());
         }
 
         // Render foreground popups, context menu, and feedback toast
@@ -2642,15 +3372,19 @@ impl eframe::App for PerfLiteApp {
         self.render_context_menu(ctx);
         self.render_toast(ctx);
 
-        // Dynamic exact window sizing per mode (temporarily expanding width/height while a popup is open!)
+        // Dynamic exact window sizing per mode & scale (skipped while user is live-dragging edges!)
+        let target_scale = self.current_scale();
+        let active_zoom = ctx.zoom_factor();
+        let zoom_synced = (active_zoom - target_scale).abs() < 0.0005;
+
         let new_target_w = target_width_for(
             self.mode,
             self.mode_state.hud_horizontal,
             self.mode_state.ribbon_compact,
         );
         let max_h = self
-            .work_area_logical(ctx)
-            .map(|wa| (wa.height() - 24.0).max(200.0))
+            .work_area_os(ctx)
+            .map(|wa| ((wa.height() - 24.0).max(160.0)) / target_scale)
             .unwrap_or(1000.0);
         let popup_min_w: f32 = if self.mode_picker_open {
             276.0
@@ -2660,11 +3394,11 @@ impl eframe::App for PerfLiteApp {
             0.0
         };
         let popup_min_h: f32 = if self.settings_open {
-            436.0
+            492.0
         } else if self.mode_picker_open {
             324.0
         } else if self.context_menu_pos.is_some() {
-            392.0
+            424.0
         } else {
             0.0
         };
@@ -2677,30 +3411,32 @@ impl eframe::App for PerfLiteApp {
         let desired_h = measured_content_h.max(popup_min_h).clamp(min_h, max_h);
 
         // First-frame initial placement OR clamping saved config.json position against work area
-        // so switching from a narrower mode (e.g. Swiss/Hud -> Ribbon) never spawns off-screen!
+        // (in scale-independent OS logical DIPs so switching modes/scales never spawns off-screen!)
         if !self.initial_positioned {
             self.initial_positioned = true;
             if self.capture.is_some() || self.last_outer_pos.is_none() {
                 self.reset_position(ctx);
             } else {
-                let actual_pos = ctx
-                    .input(|i| i.viewport().outer_rect)
+                let actual_pos = self
+                    .current_outer_rect_os(ctx)
                     .map(|r| r.min)
                     .or(self.last_outer_pos);
                 if let Some(pos) = actual_pos {
-                    if let Some(wa) = self.work_area_logical(ctx) {
+                    if let Some(wa) = self.work_area_os(ctx) {
+                        let desired_w_os = desired_w * target_scale;
+                        let desired_h_os = desired_h * target_scale;
                         let cx = pos
                             .x
-                            .clamp(wa.left(), (wa.right() - desired_w).max(wa.left()));
+                            .clamp(wa.left(), (wa.right() - desired_w_os).max(wa.left()));
                         let cy = pos
                             .y
-                            .clamp(wa.top(), (wa.bottom() - desired_h).max(wa.top()));
+                            .clamp(wa.top(), (wa.bottom() - desired_h_os).max(wa.top()));
                         let clamped = Pos2::new(cx, cy);
                         self.last_outer_pos = Some(clamped);
                         if (clamped.x - pos.x).abs() > 0.5 || (clamped.y - pos.y).abs() > 0.5 {
                             self.suppress_snap_until =
                                 Some(Instant::now() + Duration::from_millis(220));
-                            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(clamped));
+                            self.send_outer_pos_os(ctx, clamped);
                             ctx.request_repaint();
                         }
                     }
@@ -2708,25 +3444,49 @@ impl eframe::App for PerfLiteApp {
             }
         }
 
-        let prev_w = self.last_sent_size.x;
-        let w_diff = (desired_w - prev_w).abs();
-        let h_diff = (desired_h - self.last_sent_size.y).abs();
-        let resized_this_frame = w_diff > 0.5 || h_diff > 1.5;
-        if resized_this_frame {
-            if w_diff > 0.5 && prev_w > 0.5 && self.capture.is_none() {
-                if let Some(pos) = self.current_outer_pos(ctx) {
-                    self.anchor_adjust_x(ctx, pos, prev_w, desired_w);
-                    if !self.settings_open
-                        && !self.mode_picker_open
-                        && self.context_menu_pos.is_none()
+        let mut resized_this_frame = false;
+        if self.resize_drag.is_none() {
+            if !zoom_synced {
+                // `ctx.set_zoom_factor` takes effect at the start of the NEXT pass (`begin_pass`);
+                // wait 1 frame before emitting `ViewportCommand::InnerSize` so `egui-winit` multiplies
+                // by the NEW `native_ppp * target_scale` with zero stale-zoom mismatch!
+                ctx.set_zoom_factor(target_scale);
+                ctx.request_repaint();
+                resized_this_frame = true;
+            } else {
+                let prev_w = self.last_sent_size.x;
+                let prev_scale = self.last_sent_scale;
+                let w_diff = (desired_w - prev_w).abs();
+                let h_diff = (desired_h - self.last_sent_size.y).abs();
+                let scale_diff = (target_scale - prev_scale).abs();
+                resized_this_frame = w_diff > 0.5 || h_diff > 1.5 || scale_diff > 0.0005;
+                if resized_this_frame {
+                    let prev_w_os = prev_w * prev_scale;
+                    let new_w_os = desired_w * target_scale;
+                    let new_h_os = desired_h * target_scale;
+                    if (new_w_os - prev_w_os).abs() > 0.5
+                        && prev_w_os > 0.5
+                        && self.capture.is_none()
                     {
-                        self.schedule_config_save();
+                        if let Some(pos_os) = self.current_outer_pos_os(ctx) {
+                            self.anchor_adjust_x_os(ctx, pos_os, prev_w_os, new_w_os, new_h_os);
+                            if !self.settings_open
+                                && !self.mode_picker_open
+                                && self.context_menu_pos.is_none()
+                            {
+                                self.schedule_config_save();
+                            }
+                        }
                     }
+                    self.last_sent_size = Vec2::new(desired_w, desired_h);
+                    self.last_sent_scale = target_scale;
+                    // `egui-winit 0.31.1` multiplies `ViewportCommand::InnerSize(v)` by
+                    // `native_ppp * ctx.zoom_factor()`, so passing egui layout points produces
+                    // exact scaled physical pixels `(desired * native_ppp * target_scale)`.
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(self.last_sent_size));
+                    ctx.request_repaint();
                 }
             }
-            self.last_sent_size = Vec2::new(desired_w, desired_h);
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(self.last_sent_size));
-            ctx.request_repaint();
         }
 
         // Optional automated screenshot capture mode

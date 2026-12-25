@@ -16,7 +16,8 @@
 - **Single Portable `.exe` & Low Footprint / 单文件极简占用**：Written in pure Rust with OpenGL (`glow`) + on-demand repainting, zero Python runtime overhead, and no console window in release builds.
 - **Zero-Chrome Minimalist UX / 极简零干扰交互**：
   - Minimalist modes (G–N) auto-hide the titlebar by default for clean edge-to-edge telemetry; hovering reveals a sleek 22px floating micro-toolbar (`[‹] [Mode ▾] [›] [⚙] [—] [×]`).
-  - **Right-click anywhere** inside the window to open a fast context menu with 1-click mode chips, favorite theme swatches, and instant toggles.
+  - **Right-click anywhere** inside the window to open a fast context menu with 1-click mode chips, favorite theme swatches, quick scale presets (`80%`–`140%`), and instant toggles.
+  - **Free 8-Edge/Corner Vector Resize & Per-Mode Scale Memory / 八向自由缩放与分模式记忆**：Drag any edge or corner (`65%`–`180%`, double-click bottom-right grip to reset `100%`), use `Ctrl+Scroll` or `Ctrl+`/`Ctrl-`/`Ctrl+0`, or pick a scale in Settings / Context Menu / System Tray — each of the 14 modes remembers its own crisp vector scale in `config.json`.
   - Scroll the mouse wheel over the Mode pill to glide smoothly across all 14 modes, with smart left / top-center / right screen anchoring and non-intrusive shortcut toasts.
 - **14 Switchable UI Modes / 十四套差异化 UI 一键切换**：
 
@@ -83,12 +84,12 @@ perflite-rs.exe --mode gauges    # D: Neon Arc Gauges
 perflite-rs.exe --mode hud       # E: Tactical HUD
 perflite-rs.exe --mode island    # F: Kitty Dynamic Island
 
-# Combine mode, language (zh|en), and theme
+# Combine mode, language (zh|en), theme, and scale (0.65..=1.80)
 # Themes: macchiato|mocha|latte|tokyo|nord|gruvbox|mono_dark|paper_light
-perflite-rs.exe --mode spec --theme mono_dark --lang zh
+perflite-rs.exe --mode spec --theme mono_dark --lang zh --scale 1.15
 perflite-rs.exe --mode ledger --theme macchiato --lang zh
 perflite-rs.exe --mode tty --theme nord --lang en
-perflite-rs.exe --mode swiss --theme paper_light --lang en
+perflite-rs.exe --mode swiss --theme paper_light --lang en --scale 0.85
 ```
 
 ---
@@ -109,7 +110,12 @@ perflite-rs.exe --mode swiss --theme paper_light --lang en
 | `T` | Toggle Always on Top / 置顶开关 |
 | `Space` | Pause / Resume telemetry sampling / 暂停或恢复采样 |
 | `Esc` | Close open menu/popup, or hide to System Tray / 关闭弹窗或隐藏至托盘 |
-| **Right-Click Anywhere** | Open quick context menu (1-click modes, favorite themes, toggles, hide/quit) |
+| `Ctrl` + `+` / `=` | Scale active mode up +5% (`65%`–`180%`) / 放大当前模式 +5% |
+| `Ctrl` + `-` | Scale active mode down -5% (`65%`–`180%`) / 缩小当前模式 -5% |
+| `Ctrl` + `0` | Reset active mode scale to `100%` / 还原当前模式 100% 缩放 |
+| `Ctrl` + **Mouse Wheel** | Smoothly zoom active mode (`±5%`) / 滚轮自由缩放当前模式 |
+| **Drag Any Edge / Corner** | Aspect-locked 8-direction free vector resize (double-click bottom-right grip to reset `100%`) |
+| **Right-Click Anywhere** | Open quick context menu (1-click modes, favorite themes, `80%`–`140%` scale chips, toggles, hide/quit) |
 | **Mouse Wheel on Mode Pill** | Smoothly step previous / next UI mode |
 
 ---
